@@ -1,0 +1,21 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Runtime SQLite database files
+database/*.db
+database/*.db-wal
+database/*.db-shm
+*.db
+*.db-wal
+*.db-shm
+
+# Environment & OS files
+.env
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

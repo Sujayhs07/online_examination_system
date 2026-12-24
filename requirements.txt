@@ -1,0 +1,7 @@
+# SecureExam · Westbridge University
+#
+# Built with Python 3.10+ standard library only (http.server, sqlite3, zipfile, json, hashlib, secrets).
+# No third-party PyPI packages are required to run the server or export Excel (.xlsx) gradebooks.
+#
+# Optional: if you prefer running with a WSGI/ASGI server in production, you can optionally install:
+# gunicorn>=22.0.0
