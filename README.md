@@ -227,18 +227,29 @@ ONLINE EXAM/
 
 ---
 
-## 6. Existing Models vs. SecureExam
+## 6. Difference Between Existing Models and Our SecureExam Model
 
-| Dimension | Existing / Traditional Online Exam Models | SecureExam (This Project) |
-| :--- | :--- | :--- |
-| **Authentication & Roles** | Generic shared links or weak client-only role toggles. | **Login-first portal** with separate **Student**, **Teacher**, and **Admin** portals, Bearer token sessions, and server-side role guards (`403` on unauthorized routes). |
-| **User & Course Lifecycle** | Hardcoded rosters or manual DB edits to add/remove users. | **Admin People Management** (add/edit/delete students, teachers, admins; manage course enrollments) + **Teacher Custom Course Creation**. |
-| **Answer Key Protection** | Static quiz apps often ship answers in client JS/JSON payloads. | **Zero-trust DTOs**: `correct_index` never leaves the server until grading runs post-submission. |
-| **Timer Integrity** | Client-side `setInterval` timers easily paused or altered in DevTools. | **Server-enforced `expires_at`** checked on every heartbeat, answer save, and submit call. |
-| **Anti-Cheating Enforcement** | Either zero enforcement or harsh silent auto-fail with no feedback. | **Mandatory fullscreen + Live `Strikes: X / 3` visibility** explaining the 3-strike auto-submit rule clearly during the exam. |
-| **False-Positive Recovery** | Auto-submitted students stay permanently locked out. | **Re-enable Student Override + Support Tickets**: Teachers/Admins reset accidental strikes to `0 / 3` so students resume seamlessly. |
-| **Score Release & Exports** | Delayed manual grading or plain CSV-only exports. | **Instant Marks-Only Evaluation** on submission + **Native Excel (`.xlsx`) Gradebook Export** built with pure Python OpenXML. |
-| **Deployment Simplicity** | Requires Node/Docker/cloud GPU infrastructure. | **Zero-dependency Python 3 + SQLite**; runs locally in one command (`python backend/app.py`). |
+Most existing online examination systems fall into two extremes: **basic web quiz tools** (easy to cheat on) or **rigid third-party proctoring tools** (expensive, opaque, and unforgiving on accidental mistakes). SecureExam bridges this gap with balanced, server-enforced integrity and human-in-the-loop recovery.
+
+### Key Architectural & Functional Differences
+
+| Dimension | Existing Basic Quiz Models (Forms / Simple LMS) | Heavy Commercial Proctoring SaaS | Our SecureExam Model |
+| :--- | :--- | :--- | :--- |
+| **Authentication & Roles** | Shared exam links or weak client-side role switches. | Complex enterprise SSO setup with separate portals. | **Login-first portal** with dedicated **Student**, **Teacher**, and **Admin** roles, Bearer token sessions, and server-side `403` role guards. |
+| **User & Course Control** | Manual CSV/DB imports; teachers often cannot create courses independently. | Admin-only provisioning locked behind rigid workflows. | **Admin People CRUD** (add/edit/delete students, teachers, admins) + **Teacher Dynamic Course Creation** (`+ Add course`). |
+| **Answer Key Security** | Some client-side quiz apps bundle answers in frontend JS/JSON, readable in DevTools. | Server-side storage, often tied to proprietary vendor lock-in. | **Zero-trust DTOs**: `correct_index` never leaves SQLite before/during an exam; grading executes strictly on the backend. |
+| **Timer Integrity** | Client-side JavaScript timers can be paused or tampered with via DevTools. | Server-synced timers in paid tiers only. | **Server-authoritative `expires_at`** verified on every heartbeat, answer save, and submission, with automatic expiration handling. |
+| **Anti-Cheating Enforcement** | No fullscreen lock, no tab-switch tracking, copy/paste allowed. | Heavy background binaries or invasive continuous video recording. | **Mandatory fullscreen on start + Strict browser lockdown** (tab/blur, clipboard, PrintScreen, DevTools, multi-monitor, single-session lock, watermark). |
+| **Violation Transparency** | Silent logging (students don't know what triggered a flag) or zero tracking. | Black-box AI risk scores shown only after exam termination. | **Live `Strikes: X / 3` Monitor** inside the exam runner explaining the 3-strike auto-submit rule in real time. |
+| **False-Positive Recovery** | Not applicable, or students are permanently locked out if auto-submitted. | Automated lockouts requiring slow external support tickets. | **Teacher & Admin Re-Enable Override + Built-In Support Tickets**: Teachers/Admins reset accidental strikes to `0 / 3` so students resume immediately with saved answers intact. |
+| **Post-Submit Evaluation** | Either delays MCQ scores indefinitely or exposes full solution keys (enabling peer leaks). | Delayed score release pending vendor review. | **Instant Marks-Only Evaluation**: Immediately displays `marksScored / totalMarks` out of the teacher's entered questions while keeping solutions hidden. |
+| **Gradebook Exports** | Plain `.csv` text files requiring manual Excel formatting. | Proprietary report formats or CSV. | **Native OpenXML `.xlsx` Excel Export** with frozen styled headers and auto-sized columns, generated in pure Python. |
+| **Setup & Cost** | Simple but insecure. | Expensive per-student licensing, Docker/cloud GPU clusters. | **Zero-dependency Python 3 + SQLite**; runs locally in one command (`python backend/app.py`) with `requirements.txt`. |
+
+### Summary of Improvements Over Existing Models
+1. **Fairness + Strictness Combined**: Instead of failing a student for one accidental notification click, SecureExam uses a transparent **3-strike threshold** with a **Teacher/Admin Re-Enable** button for mistakes.
+2. **Built-in Escalation Loop**: Students and teachers don't need external email chains—they raise **Support Tickets** directly inside the app for the Admin to review and resolve.
+3. **Zero-Leak Evaluation**: Teachers enter solutions once in the Exam Editor; students get **immediate marks** after submission without ever seeing the raw answer key before or during the test.
 
 ---
 
