@@ -13,11 +13,13 @@ SecureExam is a zero-dependency Python 3 + SQLite + Modular ES6 web application 
 3. [Exam & 3-Strike Execution Flow](#3-exam--3-strike-execution-flow)
 4. [Structured Project Directory](#4-structured-project-directory)
 5. [Core Definitions](#5-core-definitions)
-6. [Existing Models vs. SecureExam](#6-existing-models-vs-secureexam)
+6. [Difference Between Existing Models and Our SecureExam Model](#6-difference-between-existing-models-and-our-secureexam-model)
 7. [Panel Capabilities (Student, Teacher, Admin)](#7-panel-capabilities-student-teacher-admin)
 8. [Anti-Cheating Rules & Strike Weights](#8-anti-cheating-rules--strike-weights)
 9. [How to Start the Website](#9-how-to-start-the-website)
 10. [REST API Reference](#10-rest-api-reference)
+11. [Applications of This Project](#11-applications-of-this-project)
+12. [Future Features That Can Be Added Next](#12-future-features-that-can-be-added-next)
 
 ---
 
@@ -342,3 +344,30 @@ Most existing online examination systems fall into two extremes: **basic web qui
   - `GET /api/admin/live` · `POST /api/admin/live/attempts/{id}/action`
   - `GET /api/admin/results` · `POST /api/admin/results/{id}/action` · `GET /api/admin/results/export` (`.xlsx`)
   - `GET /api/admin/tickets` · `POST /api/admin/tickets/{id}/reply`
+
+---
+
+## 11. Applications of This Project
+
+SecureExam can be deployed across a wide range of academic and professional assessment scenarios:
+
+- **Universities, Colleges & Schools**: Conducting midterms, finals, lab quizzes, and course-level continuous assessments with teacher grading queues and institutional oversight.
+- **Competitive Entrance & Scholarship Exams**: Running standardized timed MCQ tests where hidden answer keys, randomized question/option ordering, and 3-strike lockdown prevent answer-sharing.
+- **Corporate Training & Certification Programs**: Evaluating employee compliance, safety training, and technical certifications with downloadable Excel (`.xlsx`) scorecards and audit trails.
+- **Coaching Institutes & Bootcamps**: Hosting weekly practice tests and mock exams with instant post-submission score evaluation so learners get immediate feedback without exposing the answer bank.
+- **Remote / Hybrid Hiring Screenings**: Screening candidates with strict tab-switch, clipboard, and DevTools restrictions prior to live technical interviews.
+
+---
+
+## 12. Future Features That Can Be Added Next
+
+To scale SecureExam into an enterprise-grade proctoring suite, the following features can be added next:
+
+1. **Edge AI Webcam Proctoring (MediaPipe WASM)**: Run client-side face presence, multi-face detection, head-pose/gaze-away estimation, and phone detection in a browser Web Worker without streaming heavy video to GPU servers.
+2. **Live WebRTC Proctor Grid (LiveKit / Mediasoup SFU)**: Allow teachers and proctors to view live webcam/screen feeds sorted by highest suspicion score and send instant chat or audio warnings.
+3. **Safe Exam Browser (SEB) Integration**: Enforce OS-level kiosk lockdown for high-stakes exams by validating `X-SafeExamBrowser-ConfigKeyHash` headers on backend requests.
+4. **Coding Assessment Sandbox & Plagiarism Detection**: Add programming questions executed safely inside isolated containers (e.g., Judge0) alongside AST/Winnowing code similarity and essay TF-IDF plagiarism checks.
+5. **Question Bank Pools & Parameterized Questions**: Draw random subsets per student from larger tagged topic banks and generate seed-based numeric values per attempt.
+6. **Subjective / File-Upload Grading Rubrics**: Support long-form essays, diagram uploads, and rubric-based manual scoring workflows before Admin release.
+7. **Accessibility & Accommodations**: Per-student time multipliers (`1.5x`, `2.0x`) on the server timer and screen-reader exemptions managed from the Admin People panel.
+8. **PostgreSQL + Redis Migration**: Swap SQLite for PostgreSQL + Redis session locks/queues when scaling to thousands of concurrent test-takers.
