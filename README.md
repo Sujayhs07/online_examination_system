@@ -1,127 +1,333 @@
-# SecureExam · Westbridge University (Student, Teacher & Admin Panels)
+# SecureExam · Westbridge University
 
-A structured, full-stack Online Examination System built with a **strict anti-cheating engine**, **role-based Student, Teacher, and Admin panels**, **3-strike auto-submission**, **teacher/admin strike-reset / re-enable controls**, **user & course management**, **support tickets for Students and Teachers**, **Excel (`.xlsx`) grade exports**, and **instant server-side marks evaluation**.
+**A Full-Stack, Anti-Cheating Online Examination Platform with Student, Teacher, and Admin Panels**
+
+SecureExam is a zero-dependency Python 3 + SQLite + Modular ES6 web application designed to reduce online examination cheating through **layered defense**, **mandatory fullscreen lockdown**, **3-strike auto-submission**, **teacher/admin false-positive recovery**, **support ticket escalation**, and **instant server-side marks evaluation**.
 
 ---
 
-## 1. Project Structure
+## Table of Contents
 
-```text
-ONLINE EXAM/
-├── .gitignore                # Excludes __pycache__, *.pyc, and runtime SQLite DB files
-├── requirements.txt          # Python environment requirements (standard library only)
-├── README.md                 # Project guide, definitions, comparisons, and startup instructions
-├── backend/                  # Python 3 HTTP + REST API & anti-cheating server
-│   ├── app.py                # Main server entrypoint (serves frontend & /api/*)
-│   ├── auth.py               # Password hashing, bearer token auth, role guards
-│   ├── config.py             # Paths, violation weights, strike-eligible rules
-│   ├── database.py           # SQLite initialization, migrations, demo seed data
-│   ├── routes.py             # Student, Teacher, Admin & Support Ticket API endpoints
-│   └── services.py           # Server evaluation, timers, 3-strike, re-enable & .xlsx export
-├── database/                 # Relational database layer
-│   ├── schema.sql            # SQLite DDL (users, exams, questions, attempts, tickets, results)
-│   └── exam_system.db        # Auto-generated runtime SQLite database (WAL mode, gitignored)
-└── frontend/                 # Modular HTML5 / CSS3 / ES6 Modules client
-    ├── index.html            # SPA entry shell
-    ├── css/styles.css        # SecureExam design system (Login, Student, Teacher, Admin, Exam)
-    └── js/
-        ├── admin.js          # Admin operations dashboard, People CRUD, Tickets inbox & release
-        ├── anticheat.js      # Fullscreen lock, tab/focus, clipboard, DevTools, monitor checks
-        ├── api.js            # Authenticated fetch wrapper & file download helpers
-        ├── app.js            # Login portal, role-based shell & navigation router
-        ├── icons.js          # Inline SVG icons
-        ├── student.js        # Student dashboard, instructions, exam runner, strike monitor, tickets
-        └── teacher.js        # Teacher dashboard, course/question builder, live monitor, grading, tickets
+1. [System Architecture](#1-system-architecture)
+2. [Database Schema (ER Diagram)](#2-database-schema-er-diagram)
+3. [Exam & 3-Strike Execution Flow](#3-exam--3-strike-execution-flow)
+4. [Structured Project Directory](#4-structured-project-directory)
+5. [Core Definitions](#5-core-definitions)
+6. [Existing Models vs. SecureExam](#6-existing-models-vs-secureexam)
+7. [Panel Capabilities (Student, Teacher, Admin)](#7-panel-capabilities-student-teacher-admin)
+8. [Anti-Cheating Rules & Strike Weights](#8-anti-cheating-rules--strike-weights)
+9. [How to Start the Website](#9-how-to-start-the-website)
+10. [REST API Reference](#10-rest-api-reference)
+
+---
+
+## 1. System Architecture
+
+SecureExam uses a clean **3-tier architecture**: a modular vanilla ES6 frontend (`frontend/`), a multi-threaded Python REST & static server (`backend/`), and an ACID-compliant SQLite database in WAL mode (`database/`).
+
+```mermaid
+flowchart TB
+    subgraph Client["Frontend Layer (Browser · ES6 Modules)"]
+        Login["Login Portal (Student / Teacher / Admin + Demo Login)"]
+        StudentUI["Student Panel (Overview, Exams, Results, Support Tickets)"]
+        Runner["Locked Exam Runner (Fullscreen, Watermark, Navigator, Strike Monitor)"]
+        AntiCheat["Anti-Cheat Engine (Visibility, Blur, Clipboard, DevTools, Multi-Display)"]
+        TeacherUI["Teacher Panel (Courses, Question & Solution Editor, Live Monitor, Grading, .xlsx)"]
+        AdminUI["Admin Panel (People CRUD, Exams, Live Supervision, Results Release, Tickets, Settings)"]
+    end
+
+    subgraph Server["Backend Layer (Python 3 ThreadingHTTPServer)"]
+        Router["HTTP & Static Asset Handler (backend/app.py)"]
+        Auth["Auth & Role Guard (backend/auth.py · Bearer Tokens + SHA-256)"]
+        API["REST API Controllers (backend/routes.py)"]
+        Services["Core Services (backend/services.py · Scoring, Timers, Re-Enable, OpenXML .xlsx)"]
+    end
+
+    subgraph Storage["Database Layer (SQLite WAL)"]
+        DB[("database/exam_system.db")]
+        Schema["database/schema.sql"]
+    end
+
+    Login --> Router
+    StudentUI --> Router
+    Runner --> AntiCheat
+    AntiCheat -->|"Strike & Telemetry Events"| Router
+    TeacherUI --> Router
+    AdminUI --> Router
+
+    Router --> Auth
+    Auth --> API
+    API --> Services
+    Services --> DB
+    Schema -.->|"Initializes"| DB
 ```
 
 ---
 
-## 2. Core Definitions
+## 2. Database Schema (ER Diagram)
 
-- **Zero-Trust Assessment Delivery**: The student browser never receives `correct_index` (the teacher's answer key) before or during an exam. All answer evaluation happens strictly on the backend after submission.
-- **Server-Authoritative Timer**: Exam deadlines (`expires_at`) are computed and enforced on the server, not in client-side JavaScript. Expired attempts are auto-finalized on the next heartbeat or request.
-- **Mandatory Fullscreen Mode**: Immediately upon clicking **Start exam in fullscreen**, the browser enters fullscreen mode. Exiting fullscreen hides the exam questions behind a lock overlay and logs a violation strike.
-- **Three-Strike Auto-Submission (`3 / 3` Strikes)**: Strict anti-cheating violations (exiting fullscreen, switching tabs/apps, copy/cut/paste, right-click, `PrintScreen`, DevTools shortcuts, docked DevTools detection, extended multi-monitor setups, or duplicate sessions) increment a persistent `strike_count`. On the **3rd strike**, the server immediately locks and auto-submits the student's saved answers.
-- **Teacher / Admin Re-Enable Override**: Because accidental triggers (e.g., an OS popup or accidental `Esc` press) can happen by mistake, teachers and admins can click **Re-enable student** in the **Live exam monitor** or **Grading** panel to reset `strike_count` to `0 / 3`, clear false-positive flags, restore safe remaining time, and allow the student to resume where they left off.
-- **Support Ticket System**: Both **Students** and **Teachers** can raise categorized, prioritized support tickets directly to the **Admin** from their **Help center** (e.g., accidental strike appeals, roster additions, technical issues). Admins view, filter, reply to, and resolve tickets in **Administration > Tickets**.
-- **Weighted Suspicion Score**: Every proctoring event carries a severity weight (e.g., `+15` clipboard attempt, `+20` tab switch, `+25` fullscreen exit, `+30` DevTools) to prioritize candidates needing instructor attention.
-- **Single Active Session Lock**: Each `exam_attempt` binds to one `active_session_token`. Opening the exam in a second tab or browser invalidates the first session (`409 SESSION_CONFLICT`) and records a `DUPLICATE_SESSION` strike.
-- **Dynamic Watermarking**: The exam canvas embeds a subtle repeating watermark containing the student's email and attempt ID to deter screenshot leaks.
-- **Instant Post-Submit Marks Evaluation**: When a teacher creates or edits questions with solutions in the Teacher panel, those solutions stay hidden during the exam. Immediately upon submission (manual, timer expiry, or 3-strike auto-submit), the server grades the attempt and shows **only the evaluated marks out of the total questions/marks entered by the teacher**.
+```mermaid
+erDiagram
+    USERS ||--o{ AUTH_SESSIONS : authenticates
+    USERS ||--o{ COURSES : teaches
+    USERS ||--o{ ENROLLMENTS : enrolls_in
+    COURSES ||--o{ ENROLLMENTS : has
+    COURSES ||--o{ EXAMS : contains
+    EXAMS ||--o{ QUESTIONS : defines
+    EXAMS ||--o{ EXAM_ATTEMPTS : tracks
+    USERS ||--o{ EXAM_ATTEMPTS : takes
+    EXAM_ATTEMPTS ||--o{ ATTEMPT_ANSWERS : stores
+    QUESTIONS ||--o{ ATTEMPT_ANSWERS : answered_by
+    EXAM_ATTEMPTS ||--o{ PROCTORING_EVENTS : logs
+    USERS ||--o{ STUDENT_RESULTS : receives
+    USERS ||--o{ SUPPORT_TICKETS : raises
+
+    USERS {
+        text id PK
+        text name
+        text email UK
+        text password_hash
+        text role "STUDENT | TEACHER | ADMIN"
+        text department
+    }
+    EXAMS {
+        text id PK
+        text course_code FK
+        text teacher_id FK
+        text title
+        int duration_minutes
+        text status
+        int published
+        text proctoring_policy
+    }
+    QUESTIONS {
+        text id PK
+        text exam_id FK
+        int position
+        text prompt
+        text options_json
+        int correct_index "Server-only hidden solution"
+        int points
+    }
+    EXAM_ATTEMPTS {
+        text id PK
+        text exam_id FK
+        text student_id FK
+        text active_session_token "Single-session lock"
+        text expires_at "Server-authoritative deadline"
+        text status "IN_PROGRESS | FLAGGED | SUBMITTED | AUTO_SUBMITTED_STRIKES"
+        int strike_count
+        int max_strikes
+        int suspicion_score
+        real raw_score
+        real max_score
+    }
+    SUPPORT_TICKETS {
+        text id PK
+        text created_by FK
+        text reporter_role "STUDENT | TEACHER"
+        text category
+        text subject
+        text priority "LOW | MEDIUM | HIGH"
+        text status "OPEN | IN_REVIEW | RESOLVED"
+        text admin_reply
+    }
+```
 
 ---
 
-## 3. Difference Between Existing Models and Our Model
+## 3. Exam & 3-Strike Execution Flow
 
-| Feature / Dimension | Existing / Traditional Online Exam Models | Our SecureExam Model |
+```mermaid
+sequenceDiagram
+    actor Student
+    participant Client as Exam Runner & Anti-Cheat
+    participant Server as Python Backend + SQLite
+    actor Teacher as Teacher / Admin
+
+    Student->>Client: Click "Start exam in fullscreen"
+    Client->>Client: Request Browser Fullscreen synchronously
+    Client->>Server: POST /api/student/exams/{id}/start
+    Server-->>Client: Attempt Token + Questions (NO correct_index)
+
+    loop Active Exam
+        Student->>Client: Select answer / Flag question
+        Client->>Server: Autosave answer + Heartbeat
+        Server-->>Client: Saved ack + Authoritative remainingSeconds
+    end
+
+    alt Anti-Cheating Violation (Fullscreen Exit / Tab Switch / Clipboard / DevTools)
+        Client->>Server: POST /api/student/attempts/{id}/event
+        Server->>Server: Increment strike_count & suspicion_score
+        alt strike_count < 3
+            Server-->>Client: Strike warning (X / 3)
+        else strike_count == 3
+            Server->>Server: Auto-finalize & evaluate against hidden solutions
+            Server-->>Client: autoSubmitted=true + Receipt & Marks (X / Y)
+        end
+    end
+
+    opt Accidental Strikes (By Mistake)
+        Student->>Teacher: Raise support ticket or contact instructor
+        Teacher->>Server: POST /api/teacher/live/attempts/{id}/action (RE_ENABLE)
+        Server->>Server: Reset strikes to 0/3, restore time & resume state
+        Server-->>Student: Student resumes from My exams with saved answers intact
+    end
+```
+
+---
+
+## 4. Structured Project Directory
+
+```text
+ONLINE EXAM/
+├── .gitignore                # Excludes __pycache__, *.pyc, .venv, and runtime *.db files
+├── requirements.txt          # Python environment requirements (standard library only)
+├── README.md                 # Complete architecture, definitions, and startup guide
+├── backend/                  # Server-side application package
+│   ├── app.py                # HTTP server entrypoint (GET/POST/PUT/DELETE + static files)
+│   ├── auth.py               # SHA-256 password hashing, Bearer token auth, role extraction
+│   ├── config.py             # Paths, violation weights, and strike-eligible event set
+│   ├── database.py           # SQLite WAL setup, schema migrations, and demo data seeding
+│   ├── routes.py             # Student, Teacher, Admin, and Support Ticket REST handlers
+│   └── services.py           # Server evaluation, auto-submit, re-enable, OpenXML .xlsx builder
+├── database/                 # Persistence layer
+│   ├── schema.sql            # Relational SQLite DDL for all 11 tables
+│   └── exam_system.db        # Auto-created at runtime on first startup (gitignored)
+└── frontend/                 # Modular client application (HTML5 / CSS3 / ES6 Modules)
+    ├── index.html            # Application root HTML shell
+    ├── css/
+    │   └── styles.css        # Design tokens, layouts, cards, tables, modals, strike meters
+    └── js/
+        ├── admin.js          # Admin panel (Overview, People CRUD, Exams, Live, Results, Tickets, Settings)
+        ├── anticheat.js      # Fullscreen lock, tab/blur, clipboard, DevTools & monitor checks
+        ├── api.js            # Authenticated fetch wrapper & authenticated .xlsx download helper
+        ├── app.js            # Login portal, role-based router, sidebar shell, search & modals
+        ├── icons.js          # Crisp inline SVG icon library
+        ├── student.js        # Student panel (Overview, Exams, Instructions, Runner, Results, Tickets)
+        └── teacher.js        # Teacher panel (Overview, Courses, Exam/Solution Editor, Live, Grading, Tickets)
+```
+
+---
+
+## 5. Core Definitions
+
+| Term | Definition |
+| :--- | :--- |
+| **Zero-Trust Assessment Delivery** | The student browser never receives `correct_index` (the teacher's solution) before or during an exam. Evaluation runs exclusively on the server after submission. |
+| **Server-Authoritative Timer** | Deadlines (`expires_at`) are calculated and enforced on the backend. Expired attempts are auto-submitted even if the browser is throttled or closed. |
+| **Mandatory Fullscreen Mode** | Entering an exam triggers browser fullscreen immediately. Exiting fullscreen hides all question content behind a lock modal and increments the strike counter. |
+| **Three-Strike Auto-Submission** | Violations (fullscreen exit, tab switch, window blur, clipboard/shortcut block, DevTools detection, multi-monitor, duplicate session) increment `strike_count`. On Strike `3 / 3`, the server auto-submits the attempt immediately. |
+| **Teacher / Admin Re-Enable Override** | If a student receives strikes accidentally (e.g., an OS notification or accidental `Esc`), a teacher or admin can click **Re-enable student** to reset `strike_count` to `0 / 3`, preserve saved answers, restore safe remaining time, and allow resumption. |
+| **Support Ticket System** | Both **Students** and **Teachers** can submit categorized, prioritized tickets to the **Admin** from their Help Center, and track Admin replies and resolution status (`OPEN`, `IN_REVIEW`, `RESOLVED`). |
+| **Weighted Suspicion Score** | Cumulative severity score computed on the backend from logged proctoring events to surface high-risk sessions in the live monitor. |
+| **Single Active Session Lock** | Binds each active attempt to a single `active_session_token`; opening the exam in a second tab invalidates the earlier session (`409 SESSION_CONFLICT`). |
+| **Dynamic Watermarking** | Renders a subtle repeating diagonal overlay containing the student's email and attempt ID across the active exam canvas to deter screen photography or screenshots. |
+| **Instant Marks-Only Evaluation** | Right after submission, the server scores the student's answers against the teacher's stored solutions and displays `marksScored / totalMarks` without exposing individual answer keys. |
+
+---
+
+## 6. Existing Models vs. SecureExam
+
+| Dimension | Existing / Traditional Online Exam Models | SecureExam (This Project) |
 | :--- | :--- | :--- |
-| **Role & Entry Architecture** | Often exposes all quizzes via generic links or mixes admin/student views with weak role checks. | **Login-first portal** with separate **Student**, **Teacher**, and **Admin** role sessions (`Authorization: Bearer` tokens) and strict server-side role enforcement (`403 Forbidden` on cross-role API calls). |
-| **User & Course Governance** | Static hardcoded users or requires manual database edits to onboard students/teachers. | **Full Admin People & Teacher Course Management**: Admins add/edit/delete students, teachers, and admins; teachers add custom courses and build question banks dynamically. |
-| **Answer Key Security** | Basic client-side JS quizzes sometimes bundle correct answers in frontend JSON/HTML, making answers inspectable via DevTools. | **Zero-trust DTOs**: `correct_index` never leaves the database during an active exam; grading runs exclusively on the backend. |
-| **Timer Integrity** | Client-side countdowns can be paused or edited in browser DevTools. | **Server-authoritative `expires_at`** verified on every heartbeat, answer save, and submission. |
-| **Fullscreen & Violation Handling** | Either zero enforcement or rigid automated zero-marks penalties with no recovery. | **Immediate fullscreen on start + 3-Strike Policy with Live Student Visibility**: Students see `Strikes: X / 3` and what happens at 3 strikes, with auto-submit at `3 / 3`. |
-| **False-Positive / Mistake Recovery** | Once auto-submitted by an automated rule, students are often permanently locked out without manual intervention. | **Teacher & Admin Re-Enable Override + Support Tickets**: Students and teachers can raise tickets to Admin, and teachers/admins can reset accidental strikes to `0 / 3` so students resume seamlessly. |
-| **Post-Submit Evaluation & Exports** | Either delays MCQ scores indefinitely, exposes solutions early, or exports plain CSV only. | **Instant Marks-Only Evaluation + Native Excel (`.xlsx`) Export**: Shows `marksScored / totalMarks` immediately (solutions remain hidden) and exports formatted `.xlsx` gradebooks. |
-| **Infrastructure & Setup** | Heavy cloud/Node/Docker dependencies or expensive third-party SaaS proctoring fees. | **Clean 3-tier folder architecture (`frontend/`, `backend/`, `database/`)** running on standard Python 3 + SQLite with zero external package installs. |
+| **Authentication & Roles** | Generic shared links or weak client-only role toggles. | **Login-first portal** with separate **Student**, **Teacher**, and **Admin** portals, Bearer token sessions, and server-side role guards (`403` on unauthorized routes). |
+| **User & Course Lifecycle** | Hardcoded rosters or manual DB edits to add/remove users. | **Admin People Management** (add/edit/delete students, teachers, admins; manage course enrollments) + **Teacher Custom Course Creation**. |
+| **Answer Key Protection** | Static quiz apps often ship answers in client JS/JSON payloads. | **Zero-trust DTOs**: `correct_index` never leaves the server until grading runs post-submission. |
+| **Timer Integrity** | Client-side `setInterval` timers easily paused or altered in DevTools. | **Server-enforced `expires_at`** checked on every heartbeat, answer save, and submit call. |
+| **Anti-Cheating Enforcement** | Either zero enforcement or harsh silent auto-fail with no feedback. | **Mandatory fullscreen + Live `Strikes: X / 3` visibility** explaining the 3-strike auto-submit rule clearly during the exam. |
+| **False-Positive Recovery** | Auto-submitted students stay permanently locked out. | **Re-enable Student Override + Support Tickets**: Teachers/Admins reset accidental strikes to `0 / 3` so students resume seamlessly. |
+| **Score Release & Exports** | Delayed manual grading or plain CSV-only exports. | **Instant Marks-Only Evaluation** on submission + **Native Excel (`.xlsx`) Gradebook Export** built with pure Python OpenXML. |
+| **Deployment Simplicity** | Requires Node/Docker/cloud GPU infrastructure. | **Zero-dependency Python 3 + SQLite**; runs locally in one command (`python backend/app.py`). |
 
 ---
 
-## 4. How to Start the Website
+## 7. Panel Capabilities (Student, Teacher, Admin)
+
+| Panel | Main Features |
+| :--- | :--- |
+| **Student Panel** | • **Overview & My Exams**: Next exam hero card, upcoming schedule, status pills.<br>• **Pre-Exam Instructions & Readiness Check**: Fullscreen, connection, and single-monitor diagnostics.<br>• **Locked Exam Runner**: Immediate fullscreen, live `Strikes: X / 3` monitor, 5×4 question navigator, flagging, autosave, review modal.<br>• **Instant Marks & Receipt**: Shows `marksScored / totalMarks` right after submission + downloadable `.txt` receipt.<br>• **Help Center & Tickets**: Raise support tickets to Admin and view replies. |
+| **Teacher Panel** | • **Overview (`01 / PREPARE`, `02 / MONITOR`, `03 / GRADE`)**: Course filter chips, schedule, drafts, live session KPI, grading queue.<br>• **My Classes**: Add custom courses (`+ Add course`) and inspect enrolled rosters.<br>• **Exam & Solution Editor**: Create/edit exams, add/remove questions, set hidden solutions, configure strict anti-cheat rules & strike limit.<br>• **Live Exam Monitor**: Watch candidate progress & strikes in real time; **Re-enable student**, Warn, Clear, or End.<br>• **Grading & Export**: Review integrity events, adjust/release grades, export **`.xlsx`** Excel workbook.<br>• **Faculty Help Center**: Raise support tickets to Admin. |
+| **Admin Panel** | • **Assessment Operations (`01 / PLAN`, `02 / SUPERVISE`, `03 / REVIEW`)**: Institution-wide oversight.<br>• **People Management**: Add, edit, and delete **Students**, **Teachers**, and **Admins**; assign student course enrollments.<br>• **Institution Exams & Live Supervision**: Publish/unpublish/delete exams, re-enable students, resolve or terminate sessions.<br>• **Results Release & Excel Export**: Release or hold results and download institution-wide **`.xlsx`** reports.<br>• **Support Tickets Inbox**: Filter and respond to tickets from Students and Teachers (`OPEN` / `IN_REVIEW` / `RESOLVED`).<br>• **Institution Settings**: Configure global strike limits, approval rules, and fullscreen defaults. |
+
+---
+
+## 8. Anti-Cheating Rules & Strike Weights
+
+| Event Code | Trigger | Strike Eligible | Suspicion Weight |
+| :--- | :--- | :---: | :---: |
+| `FULLSCREEN_EXIT` | Student exits mandatory fullscreen mode | Yes (+1 strike) | `+25` |
+| `TAB_SWITCH` | Browser tab hidden via `visibilitychange` | Yes (+1 strike) | `+20` |
+| `WINDOW_BLUR` | Exam window loses OS focus (`window.blur`) | Yes (+1 strike) | `+15` |
+| `CLIPBOARD_ATTEMPT` | `copy`, `cut`, `paste`, right-click, `PrintScreen`, or restricted shortcuts (`Ctrl+C/V/X/A/P/S/F`) | Yes (+1 strike) | `+15` |
+| `DEVTOOLS_SHORTCUT` | `F12`, `Ctrl+Shift+I/J/C/K`, or `Ctrl+U` | Yes (+1 strike) | `+30` |
+| `DEVTOOLS_OPEN` | Docked DevTools viewport gap (`> 220px`) while fullscreen | Yes (+1 strike) | `+30` |
+| `MULTI_MONITOR` | Extended multi-display detected (`window.screen.isExtended`) | Yes (+1 strike) | `+25` |
+| `DUPLICATE_SESSION` | Attempt opened simultaneously in another browser/tab | Yes (+1 strike) | `+35` |
+
+> *Note: Client-side strike emissions use a 1.8-second cooldown window so a single physical action (such as `Alt+Tab` firing both `blur` and `visibilitychange`) is counted as **1 strike**, not 2.*
+
+---
+
+## 9. How to Start the Website
 
 ### Prerequisites
-- **Python 3.10+** installed (verified with Python 3.12)
-- Any modern desktop browser (Chrome, Edge, Firefox)
+- **Python 3.10+** (tested on Python 3.12)
+- Modern web browser (Chrome, Edge, or Firefox)
 
-### Step-by-Step Startup
-1. **Clone the repository** (after pushing to GitHub):
+### Startup Steps
+1. **Clone the repository**:
    ```bash
-   git clone <your-github-repo-url>
-   cd "ONLINE EXAM"
+   git clone https://github.com/Sujayhs07/online_examination_system.git
+   cd online_examination_system
    ```
-2. **Optional — verify / install requirements**:
+2. **Verify requirements (optional)**:
    ```bash
    pip install -r requirements.txt
    ```
-   *(All runtime dependencies are built into Python's standard library, so no third-party downloads are needed.)*
-3. **Start the backend & frontend server**:
+   *(All dependencies are in Python's standard library; no third-party packages are required.)*
+3. **Start the server**:
    ```bash
    python backend/app.py
    ```
-   To run on a custom port (default is `8080`):
-   - **Windows PowerShell**: `$env:PORT="9000"; python backend/app.py`
-   - **macOS / Linux**: `PORT=9000 python backend/app.py`
-4. **Open the website in your browser**:
-   Go to **`http://127.0.0.1:8080`**
-
-> On first startup, `backend/database.py` automatically creates `database/exam_system.db` from `database/schema.sql` and seeds demo users, courses, exams, and sample tickets.
+   *(Optional custom port: `$env:PORT="9000"; python backend/app.py` in PowerShell, or `PORT=9000 python backend/app.py` on macOS/Linux.)*
+4. **Open in browser**:
+   Visit **`http://127.0.0.1:8080`**
 
 ### Demo Login Accounts
-On the login screen, you can either click the **Instant Demo Login** buttons or sign in with credentials:
-- **Student Panel (`Alex Morgan`)**: `alex.morgan@westbridge.edu` / `student123`
-- **Teacher Panel (`Dr. Maya Chen`)**: `maya.chen@westbridge.edu` / `teacher123`
-- **Admin Panel (`Assessment Admin`)**: `admin@westbridge.edu` / `admin123`
+| Role | Name | Email | Password |
+| :--- | :--- | :--- | :--- |
+| **Student** | Alex Morgan | `alex.morgan@westbridge.edu` | `student123` |
+| **Teacher** | Dr. Maya Chen | `maya.chen@westbridge.edu` | `teacher123` |
+| **Admin** | Assessment Admin | `admin@westbridge.edu` | `admin123` |
+
+*(You can also use the one-click **Instant Demo Login** buttons on the sign-in page.)*
 
 ---
 
-## 5. Key API Endpoints
+## 10. REST API Reference
 
-- **Auth**: `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/session`
-- **Student**:
-  - `GET /api/student/overview`, `GET /api/student/exams`, `GET /api/student/results`
-  - `GET /api/student/exams/{id}/instructions`
-  - `POST /api/student/exams/{id}/start`
+- **Health & Auth**:
+  - `GET /api/health` · `GET /api/session`
+  - `POST /api/auth/login` · `POST /api/auth/logout`
+- **Student (`/api/student/*`)**:
+  - `GET /api/student/overview` · `GET /api/student/exams` · `GET /api/student/results`
+  - `GET /api/student/exams/{id}/instructions` · `POST /api/student/exams/{id}/start`
   - `POST /api/student/attempts/{id}/heartbeat | answer | flag | event | submit`
-  - `GET/POST /api/student/tickets`
-- **Teacher**:
-  - `GET /api/teacher/overview`, `GET /api/teacher/classes`, `POST /api/teacher/classes`
-  - `GET/POST /api/teacher/exams`, `GET/PUT /api/teacher/exams/{id}`
-  - `GET /api/teacher/live`, `POST /api/teacher/live/attempts/{id}/action` (`WARN`, `RESOLVE`, `RE_ENABLE`, `TERMINATE`)
-  - `GET /api/teacher/grading`, `POST /api/teacher/grading/{id}/grade`, `GET /api/teacher/grading/export` (`.xlsx`)
-  - `GET/POST /api/teacher/tickets`
-- **Admin**:
-  - `GET /api/admin/overview`, `GET/PUT /api/admin/settings`
-  - `GET/POST /api/admin/users`, `PUT/DELETE /api/admin/users/{id}`
-  - `GET/POST /api/admin/exams`, `PUT/DELETE /api/admin/exams/{id}`
-  - `GET /api/admin/live`, `POST /api/admin/live/attempts/{id}/action`
-  - `GET /api/admin/results`, `POST /api/admin/results/{id}/action`, `GET /api/admin/results/export` (`.xlsx`)
-  - `GET /api/admin/tickets`, `POST /api/admin/tickets/{id}/reply`
+  - `GET /api/student/attempts/{id}/receipt`
+  - `GET /api/student/tickets` · `POST /api/student/tickets`
+- **Teacher (`/api/teacher/*`)**:
+  - `GET /api/teacher/overview?course=ALL|{code}`
+  - `GET /api/teacher/classes` · `POST /api/teacher/classes`
+  - `GET /api/teacher/exams` · `GET /api/teacher/exams/{id}` · `POST /api/teacher/exams` · `PUT /api/teacher/exams/{id}`
+  - `GET /api/teacher/live` · `POST /api/teacher/live/attempts/{id}/action` (`WARN`, `RESOLVE`, `RE_ENABLE`, `TERMINATE`)
+  - `GET /api/teacher/grading` · `POST /api/teacher/grading/{id}/grade` · `GET /api/teacher/grading/export` (`.xlsx`)
+  - `GET /api/teacher/preferences` · `PUT /api/teacher/preferences`
+  - `GET /api/teacher/tickets` · `POST /api/teacher/tickets`
+- **Admin (`/api/admin/*`)**:
+  - `GET /api/admin/overview` · `GET /api/admin/settings` · `PUT /api/admin/settings`
+  - `GET /api/admin/users` · `POST /api/admin/users` · `PUT /api/admin/users/{id}` · `DELETE /api/admin/users/{id}`
+  - `GET /api/admin/exams` · `POST /api/admin/exams` · `PUT /api/admin/exams/{id}` · `DELETE /api/admin/exams/{id}`
+  - `GET /api/admin/live` · `POST /api/admin/live/attempts/{id}/action`
+  - `GET /api/admin/results` · `POST /api/admin/results/{id}/action` · `GET /api/admin/results/export` (`.xlsx`)
+  - `GET /api/admin/tickets` · `POST /api/admin/tickets/{id}/reply`
