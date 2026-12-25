@@ -19,3 +19,8 @@ database/*.db-shm
 Thumbs.db
 .vscode/
 .idea/
+
+# Mini-Project report exports and Word temp lock files
+SecureExam_Mini_Project_Report.docx
+SecureExam_Mini_Project_Report.pdf
+~$*.docx
