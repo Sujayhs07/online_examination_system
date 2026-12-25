@@ -1,10 +1,14 @@
 import csv
+import hashlib
 import io
 import json
+import os
 import random
 import secrets
+import smtplib
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler
 
@@ -12,6 +16,49 @@ from auth import authenticate_user, get_current_user, hash_password, sanitize_us
 from config import STRIKE_ELIGIBLE_EVENTS, VIOLATION_WEIGHTS
 from database import utc_iso, utc_now
 from services import auto_finalize_if_expired, build_receipt_payload, build_xlsx_bytes, finalize_attempt, re_enable_attempt
+
+
+def _apply_student_subjects(conn: sqlite3.Connection, student_id: str, courses_list: list, custom_subjects: list, department: str) -> None:
+    """Enroll student in selected courses and auto-create any manually entered custom subjects."""
+    for c_code in courses_list or []:
+        code = str(c_code).strip().upper()
+        if code:
+            conn.execute("INSERT OR IGNORE INTO enrollments (course_code, student_id) VALUES (?, ?)", (code, student_id))
+
+    if not custom_subjects:
+        return
+
+    teacher_row = conn.execute("SELECT id FROM users WHERE role = 'TEACHER' ORDER BY rowid ASC LIMIT 1").fetchone()
+    default_teacher = teacher_row["id"] if teacher_row else "tea_poornima"
+
+    for raw in custom_subjects:
+        if isinstance(raw, dict):
+            raw_code = str(raw.get("code", "")).strip()
+            raw_name = str(raw.get("name", "")).strip()
+        else:
+            raw_name = str(raw).strip()
+            raw_code = ""
+
+        if not raw_name and not raw_code:
+            continue
+
+        code = (raw_code or raw_name).upper()
+        name = raw_name or raw_code
+
+        existing_course = conn.execute("SELECT code FROM courses WHERE upper(code) = ?", (code,)).fetchone()
+        if not existing_course:
+            conn.execute(
+                "INSERT INTO courses (code, name, department, teacher_id, enrolled_count) VALUES (?, ?, ?, ?, 1)",
+                (code, name, department or "Computer Science & Engineering", default_teacher),
+            )
+        else:
+            code = existing_course["code"]
+            conn.execute(
+                "UPDATE courses SET enrolled_count = enrolled_count + 1 WHERE code = ?",
+                (code,),
+            )
+
+        conn.execute("INSERT OR IGNORE INTO enrollments (course_code, student_id) VALUES (?, ?)", (code, student_id))
 
 
 def json_response(handler: SimpleHTTPRequestHandler, status: int, payload: dict | list) -> None:
@@ -33,7 +80,7 @@ def handle_get(handler: SimpleHTTPRequestHandler, conn: sqlite3.Connection, path
         demo_users = [
             sanitize_user(r)
             for r in conn.execute(
-                "SELECT id, name, email, role, subtitle, department FROM users WHERE id IN ('stu_alex', 'tea_maya', 'adm_ops')"
+                "SELECT id, name, email, role, subtitle, department FROM users ORDER BY CASE role WHEN 'STUDENT' THEN 1 WHEN 'TEACHER' THEN 2 ELSE 3 END, rowid ASC"
             ).fetchall()
         ]
         return json_response(handler, HTTPStatus.OK, {"user": sanitize_user(user), "demoUsers": demo_users})
@@ -107,9 +154,14 @@ def handle_get(handler: SimpleHTTPRequestHandler, conn: sqlite3.Connection, path
                 "SELECT id, status, started_at, submitted_at, receipt_id, suspicion_score, strike_count, max_strikes, raw_score, max_score, pending_warning FROM exam_attempts WHERE exam_id = ? AND student_id = ? ORDER BY started_at DESC LIMIT 1",
                 (ex["id"], user["id"]),
             ).fetchone()
+            rr = conn.execute(
+                "SELECT * FROM retake_requests WHERE exam_id = ? AND student_id = ? ORDER BY created_at DESC LIMIT 1",
+                (ex["id"], user["id"]),
+            ).fetchone()
             item = dict(ex)
             item["proctoring_policy"] = json.loads(ex["proctoring_policy"])
             item["attempt"] = dict(att) if att else None
+            item["retakeRequest"] = dict(rr) if rr else None
             result.append(item)
         return json_response(handler, HTTPStatus.OK, {"exams": result})
 
@@ -145,9 +197,14 @@ def handle_get(handler: SimpleHTTPRequestHandler, conn: sqlite3.Connection, path
             "SELECT id, status, started_at, expires_at, submitted_at, receipt_id, raw_score, max_score, strike_count, max_strikes, pending_warning FROM exam_attempts WHERE exam_id = ? AND student_id = ? ORDER BY started_at DESC LIMIT 1",
             (exam_id, user["id"]),
         ).fetchone()
+        rr = conn.execute(
+            "SELECT * FROM retake_requests WHERE exam_id = ? AND student_id = ? ORDER BY created_at DESC LIMIT 1",
+            (exam_id, user["id"]),
+        ).fetchone()
         item = dict(ex)
         item["proctoring_policy"] = json.loads(ex["proctoring_policy"])
         item["attempt"] = dict(att) if att else None
+        item["retakeRequest"] = dict(rr) if rr else None
         return json_response(handler, HTTPStatus.OK, {"exam": item})
 
     if path.startswith("/api/student/attempts/") and path.endswith("/receipt"):
@@ -366,7 +423,56 @@ def handle_get(handler: SimpleHTTPRequestHandler, conn: sqlite3.Connection, path
                     """
                 ).fetchall()
             ]
-            return json_response(handler, HTTPStatus.OK, {"attempts": attempts, "events": events})
+            retake_requests = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT rr.*, u.name AS student_name, u.email AS student_email, e.title AS exam_title, e.course_code
+                    FROM retake_requests rr
+                    JOIN users u ON u.id = rr.student_id
+                    JOIN exams e ON e.id = rr.exam_id
+                    WHERE e.teacher_id = ? AND rr.target_role IN ('TEACHER', 'BOTH')
+                    ORDER BY CASE rr.status WHEN 'PENDING' THEN 1 ELSE 2 END, rr.created_at DESC LIMIT 30
+                    """,
+                    (user["id"],),
+                ).fetchall()
+            ]
+            return json_response(handler, HTTPStatus.OK, {"attempts": attempts, "events": events, "retakeRequests": retake_requests})
+
+        if path == "/api/teacher/notifications":
+            retakes = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT rr.*, u.name AS student_name, u.email AS student_email, e.title AS exam_title, e.course_code
+                    FROM retake_requests rr
+                    JOIN users u ON u.id = rr.student_id
+                    JOIN exams e ON e.id = rr.exam_id
+                    WHERE e.teacher_id = ? AND rr.status = 'PENDING' AND rr.target_role IN ('TEACHER', 'BOTH')
+                    ORDER BY rr.created_at DESC
+                    """,
+                    (user["id"],),
+                ).fetchall()
+            ]
+            events = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT pe.*, u.name AS student_name, e.title AS exam_title, e.course_code
+                    FROM proctoring_events pe
+                    JOIN exam_attempts a ON a.id = pe.attempt_id
+                    JOIN exams e ON e.id = a.exam_id
+                    JOIN users u ON u.id = a.student_id
+                    WHERE pe.resolved = 0
+                    ORDER BY pe.created_at DESC LIMIT 10
+                    """
+                ).fetchall()
+            ]
+            return json_response(
+                handler,
+                HTTPStatus.OK,
+                {"retakeRequests": retakes, "events": events, "unreadCount": len(retakes) + len(events)},
+            )
 
         if path == "/api/teacher/grading/export":
             rows = conn.execute(
@@ -624,7 +730,60 @@ def handle_get(handler: SimpleHTTPRequestHandler, conn: sqlite3.Connection, path
                     """
                 ).fetchall()
             ]
-            return json_response(handler, HTTPStatus.OK, {"attempts": attempts, "events": events})
+            retake_requests = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT rr.*, u.name AS student_name, u.email AS student_email, e.title AS exam_title, e.course_code
+                    FROM retake_requests rr
+                    JOIN users u ON u.id = rr.student_id
+                    JOIN exams e ON e.id = rr.exam_id
+                    WHERE rr.target_role IN ('ADMIN', 'BOTH')
+                    ORDER BY CASE rr.status WHEN 'PENDING' THEN 1 ELSE 2 END, rr.created_at DESC LIMIT 40
+                    """
+                ).fetchall()
+            ]
+            return json_response(handler, HTTPStatus.OK, {"attempts": attempts, "events": events, "retakeRequests": retake_requests})
+
+        if path == "/api/admin/notifications":
+            retakes = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT rr.*, u.name AS student_name, u.email AS student_email, e.title AS exam_title, e.course_code
+                    FROM retake_requests rr
+                    JOIN users u ON u.id = rr.student_id
+                    JOIN exams e ON e.id = rr.exam_id
+                    WHERE rr.status = 'PENDING' AND rr.target_role IN ('ADMIN', 'BOTH')
+                    ORDER BY rr.created_at DESC
+                    """
+                ).fetchall()
+            ]
+            events = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT pe.*, u.name AS student_name, e.title AS exam_title, e.course_code
+                    FROM proctoring_events pe
+                    JOIN exam_attempts a ON a.id = pe.attempt_id
+                    JOIN exams e ON e.id = a.exam_id
+                    JOIN users u ON u.id = a.student_id
+                    WHERE pe.resolved = 0
+                    ORDER BY pe.created_at DESC LIMIT 10
+                    """
+                ).fetchall()
+            ]
+            open_tickets = conn.execute("SELECT COUNT(*) AS c FROM support_tickets WHERE status != 'RESOLVED'").fetchone()["c"]
+            return json_response(
+                handler,
+                HTTPStatus.OK,
+                {
+                    "retakeRequests": retakes,
+                    "events": events,
+                    "openTicketsCount": open_tickets,
+                    "unreadCount": len(retakes) + len(events) + open_tickets,
+                },
+            )
 
         if path == "/api/admin/results/export":
             rows = conn.execute(
@@ -706,6 +865,108 @@ def handle_mutation(handler: SimpleHTTPRequestHandler, conn: sqlite3.Connection,
         code, payload = authenticate_user(conn, body)
         return json_response(handler, code, payload)
 
+    if path == "/api/auth/admin-forgot-otp" and method == "POST":
+        email = str(body.get("email", "")).strip().lower()
+        if not email:
+            return json_response(handler, HTTPStatus.BAD_REQUEST, {"error": "Admin email is required"})
+        admin_user = conn.execute(
+            "SELECT id, name, email, role FROM users WHERE lower(email) = ? AND role = 'ADMIN'",
+            (email,),
+        ).fetchone()
+        if not admin_user:
+            return json_response(handler, HTTPStatus.NOT_FOUND, {"error": "No Admin account found with that email"})
+
+        otp_code = f"{100000 + secrets.randbelow(900000)}"
+        otp_hash = hashlib.sha256(f"secureexam_otp::{email}::{otp_code}".encode("utf-8")).hexdigest()
+        now = utc_now()
+        expires = now + timedelta(minutes=10)
+
+        conn.execute("UPDATE admin_password_otps SET used = 1 WHERE lower(email) = ? AND used = 0", (email,))
+        conn.execute(
+            "INSERT INTO admin_password_otps (id, email, otp_hash, expires_at, attempts, used, created_at) VALUES (?, ?, ?, ?, 0, 0, ?)",
+            (f"otp_{secrets.token_hex(6)}", email, otp_hash, utc_iso(expires), utc_iso(now)),
+        )
+        conn.commit()
+
+        smtp_host = os.environ.get("SMTP_HOST", "").strip()
+        smtp_user = os.environ.get("SMTP_USER", "").strip()
+        smtp_pass = os.environ.get("SMTP_PASS", "").strip()
+        delivery_mode = "DEMO_MAILBOX"
+        if smtp_host and smtp_user and smtp_pass:
+            try:
+                smtp_port = int(os.environ.get("SMTP_PORT", "587"))
+                msg = EmailMessage()
+                msg["Subject"] = "SecureExam Admin Password Recovery OTP"
+                msg["From"] = smtp_user
+                msg["To"] = admin_user["email"]
+                msg.set_content(f"Your SecureExam Admin password reset OTP is: {otp_code}\nThis code expires in 10 minutes.")
+                with smtplib.SMTP(smtp_host, smtp_port, timeout=8) as server:
+                    server.starttls()
+                    server.login(smtp_user, smtp_pass)
+                    server.send_message(msg)
+                delivery_mode = "SMTP"
+            except Exception:
+                delivery_mode = "DEMO_MAILBOX"
+
+        print(f"[SecureExam OTP] Admin recovery OTP for {admin_user['email']}: {otp_code}", flush=True)
+        payload = {
+            "sent": True,
+            "email": admin_user["email"],
+            "expiresInMinutes": 10,
+            "deliveryMode": delivery_mode,
+            "message": f"6-digit OTP sent to {admin_user['email']}. Valid for 10 minutes.",
+        }
+        if delivery_mode == "DEMO_MAILBOX":
+            payload["demoOtp"] = otp_code
+        return json_response(handler, HTTPStatus.OK, payload)
+
+    if path == "/api/auth/admin-reset-password" and method == "POST":
+        email = str(body.get("email", "")).strip().lower()
+        otp_code = str(body.get("otp", "")).strip()
+        new_password = str(body.get("newPassword", ""))
+
+        if not email or not otp_code or not new_password:
+            return json_response(handler, HTTPStatus.BAD_REQUEST, {"error": "Email, OTP, and new password are required"})
+        if len(new_password) < 6:
+            return json_response(handler, HTTPStatus.BAD_REQUEST, {"error": "New password must be at least 6 characters"})
+
+        admin_user = conn.execute(
+            "SELECT id, email FROM users WHERE lower(email) = ? AND role = 'ADMIN'",
+            (email,),
+        ).fetchone()
+        if not admin_user:
+            return json_response(handler, HTTPStatus.NOT_FOUND, {"error": "Admin account not found"})
+
+        otp_row = conn.execute(
+            "SELECT * FROM admin_password_otps WHERE lower(email) = ? AND used = 0 ORDER BY created_at DESC LIMIT 1",
+            (email,),
+        ).fetchone()
+        if not otp_row:
+            return json_response(handler, HTTPStatus.BAD_REQUEST, {"error": "No active OTP found. Request a new OTP."})
+
+        expires_dt = datetime.strptime(otp_row["expires_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        if utc_now() > expires_dt:
+            conn.execute("UPDATE admin_password_otps SET used = 1 WHERE id = ?", (otp_row["id"],))
+            conn.commit()
+            return json_response(handler, HTTPStatus.BAD_REQUEST, {"error": "OTP expired. Please request a new OTP."})
+
+        if int(otp_row["attempts"]) >= 5:
+            conn.execute("UPDATE admin_password_otps SET used = 1 WHERE id = ?", (otp_row["id"],))
+            conn.commit()
+            return json_response(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "Too many failed OTP attempts. Request a new OTP."})
+
+        expected_hash = hashlib.sha256(f"secureexam_otp::{email}::{otp_code}".encode("utf-8")).hexdigest()
+        if not secrets.compare_digest(expected_hash, otp_row["otp_hash"]):
+            conn.execute("UPDATE admin_password_otps SET attempts = attempts + 1 WHERE id = ?", (otp_row["id"],))
+            conn.commit()
+            return json_response(handler, HTTPStatus.UNAUTHORIZED, {"error": "Invalid OTP code. Please check and try again."})
+
+        conn.execute("UPDATE admin_password_otps SET used = 1 WHERE id = ?", (otp_row["id"],))
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(new_password), admin_user["id"]))
+        conn.execute("DELETE FROM auth_sessions WHERE user_id = ?", (admin_user["id"],))
+        conn.commit()
+        return json_response(handler, HTTPStatus.OK, {"reset": True, "message": "Admin password updated successfully."})
+
     if path == "/api/auth/logout" and method == "POST":
         auth = handler.headers.get("Authorization", "")
         if auth.startswith("Bearer "):
@@ -734,12 +995,20 @@ def handle_mutation(handler: SimpleHTTPRequestHandler, conn: sqlite3.Connection,
         ).fetchone()
 
         if existing and existing["submitted_at"]:
-            if body.get("retakeDemo"):
+            approved_retake = conn.execute(
+                "SELECT id, updated_at FROM retake_requests WHERE exam_id = ? AND student_id = ? AND status = 'APPROVED' ORDER BY updated_at DESC LIMIT 1",
+                (exam_id, user["id"]),
+            ).fetchone()
+            if approved_retake and (not existing["started_at"] or existing["started_at"] < approved_retake["updated_at"]):
                 conn.execute("DELETE FROM student_results WHERE attempt_id = ?", (existing["id"],))
                 conn.execute("DELETE FROM exam_attempts WHERE id = ?", (existing["id"],))
                 existing = None
             else:
-                return json_response(handler, HTTPStatus.CONFLICT, {"error": "Attempt already submitted", "attempt": dict(existing)})
+                return json_response(
+                    handler,
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "Retake permission required. Request approval from your Teacher or Admin.", "attempt": dict(existing)},
+                )
 
         raw_questions = conn.execute("SELECT * FROM questions WHERE exam_id = ? ORDER BY position ASC", (exam_id,)).fetchall()
         if not raw_questions:
@@ -870,6 +1139,45 @@ def handle_mutation(handler: SimpleHTTPRequestHandler, conn: sqlite3.Connection,
                 "questions": student_questions,
             },
         )
+
+    if path.startswith("/api/student/exams/") and path.endswith("/request-retake") and method == "POST":
+        exam_id = path.split("/")[4]
+        ex = conn.execute("SELECT * FROM exams WHERE id = ? AND published = 1", (exam_id,)).fetchone()
+        if not ex:
+            return json_response(handler, HTTPStatus.NOT_FOUND, {"error": "Exam not found"})
+        att = conn.execute(
+            "SELECT * FROM exam_attempts WHERE exam_id = ? AND student_id = ? AND submitted_at IS NOT NULL ORDER BY started_at DESC LIMIT 1",
+            (exam_id, user["id"]),
+        ).fetchone()
+        if not att:
+            return json_response(handler, HTTPStatus.BAD_REQUEST, {"error": "No submitted attempt found to request a retake for."})
+
+        pending = conn.execute(
+            "SELECT id FROM retake_requests WHERE exam_id = ? AND student_id = ? AND status = 'PENDING'",
+            (exam_id, user["id"]),
+        ).fetchone()
+        if pending:
+            return json_response(handler, HTTPStatus.CONFLICT, {"error": "You already have a pending retake request for this exam."})
+
+        reason = str(body.get("reason", "")).strip()
+        if not reason:
+            return json_response(handler, HTTPStatus.BAD_REQUEST, {"error": "Please provide a reason for requesting a retake."})
+        target_role = str(body.get("targetRole", "BOTH")).upper()
+        if target_role not in ("TEACHER", "ADMIN", "BOTH"):
+            target_role = "BOTH"
+
+        rid = f"ret_{secrets.token_hex(5)}"
+        now_str = utc_iso()
+        conn.execute(
+            """
+            INSERT INTO retake_requests (id, exam_id, student_id, attempt_id, target_role, reason, status, reviewed_by, review_note, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'PENDING', '', '', ?, ?)
+            """,
+            (rid, exam_id, user["id"], att["id"], target_role, reason, now_str, now_str),
+        )
+        conn.commit()
+        created = dict(conn.execute("SELECT * FROM retake_requests WHERE id = ?", (rid,)).fetchone())
+        return json_response(handler, HTTPStatus.CREATED, {"retakeRequest": created})
 
     if path.startswith("/api/student/attempts/"):
         parts = path.split("/")
@@ -1071,10 +1379,12 @@ def handle_mutation(handler: SimpleHTTPRequestHandler, conn: sqlite3.Connection,
                 (code, name, department, user["id"], enrolled_count),
             )
             if enroll_demo:
-                conn.execute(
-                    "INSERT OR IGNORE INTO enrollments (course_code, student_id) VALUES (?, 'stu_alex')",
-                    (code,),
-                )
+                stu_rows = conn.execute("SELECT id FROM users WHERE role = 'STUDENT'").fetchall()
+                for s_row in stu_rows:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO enrollments (course_code, student_id) VALUES (?, ?)",
+                        (code, s_row["id"]),
+                    )
             conn.commit()
             return json_response(
                 handler,
@@ -1209,6 +1519,35 @@ def handle_mutation(handler: SimpleHTTPRequestHandler, conn: sqlite3.Connection,
             conn.commit()
             return json_response(handler, HTTPStatus.OK, {"saved": True})
 
+        if path.startswith("/api/teacher/retakes/") and path.endswith("/decision") and method == "POST":
+            rid = path.split("/")[4]
+            rr = conn.execute(
+                """
+                SELECT rr.*, e.teacher_id
+                FROM retake_requests rr
+                JOIN exams e ON e.id = rr.exam_id
+                WHERE rr.id = ?
+                """,
+                (rid,),
+            ).fetchone()
+            if not rr or rr["teacher_id"] != user["id"]:
+                return json_response(handler, HTTPStatus.NOT_FOUND, {"error": "Retake request not found"})
+            decision = str(body.get("decision", "")).upper()
+            if decision not in ("APPROVE", "REJECT"):
+                return json_response(handler, HTTPStatus.BAD_REQUEST, {"error": "Invalid decision"})
+            note = str(body.get("note", "")).strip()
+            new_status = "APPROVED" if decision == "APPROVE" else "REJECTED"
+            now_str = utc_iso()
+            conn.execute(
+                "UPDATE retake_requests SET status = ?, reviewed_by = ?, review_note = ?, updated_at = ? WHERE id = ?",
+                (new_status, user["name"], note, now_str, rid),
+            )
+            if new_status == "APPROVED":
+                conn.execute("DELETE FROM student_results WHERE exam_id = ? AND student_id = ?", (rr["exam_id"], rr["student_id"]))
+                conn.execute("DELETE FROM exam_attempts WHERE exam_id = ? AND student_id = ?", (rr["exam_id"], rr["student_id"]))
+            conn.commit()
+            return json_response(handler, HTTPStatus.OK, {"status": new_status, "requestId": rid})
+
         if path == "/api/teacher/tickets" and method == "POST":
             subject = str(body.get("subject", "")).strip()
             description = str(body.get("description", "")).strip()
@@ -1246,11 +1585,12 @@ def handle_mutation(handler: SimpleHTTPRequestHandler, conn: sqlite3.Connection,
             department = str(body.get("department", "Sciences")).strip() or "Sciences"
             subtitle = str(body.get("subtitle", "")).strip()
             courses_list = body.get("courses", [])
+            custom_subjects = body.get("customSubjects", [])
 
             if not name or not email:
                 return json_response(handler, HTTPStatus.BAD_REQUEST, {"error": "Name and email are required"})
-            if role not in ("STUDENT", "TEACHER", "ADMIN"):
-                return json_response(handler, HTTPStatus.BAD_REQUEST, {"error": "Invalid role"})
+            if role not in ("STUDENT", "TEACHER"):
+                return json_response(handler, HTTPStatus.FORBIDDEN, {"error": "Only Student or Teacher accounts can be created here"})
             if conn.execute("SELECT id FROM users WHERE lower(email) = ?", (email,)).fetchone():
                 return json_response(handler, HTTPStatus.CONFLICT, {"error": f"Email {email} is already registered"})
 
@@ -1270,11 +1610,7 @@ def handle_mutation(handler: SimpleHTTPRequestHandler, conn: sqlite3.Connection,
                     (new_id,),
                 )
             elif role == "STUDENT":
-                for c_code in courses_list:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO enrollments (course_code, student_id) VALUES (?, ?)",
-                        (c_code, new_id),
-                    )
+                _apply_student_subjects(conn, new_id, courses_list, custom_subjects, department)
 
             conn.commit()
             created = sanitize_user(conn.execute("SELECT * FROM users WHERE id = ?", (new_id,)).fetchone())
@@ -1289,6 +1625,10 @@ def handle_mutation(handler: SimpleHTTPRequestHandler, conn: sqlite3.Connection,
             name = str(body.get("name", target["name"])).strip() or target["name"]
             email = str(body.get("email", target["email"])).strip().lower() or target["email"]
             role = str(body.get("role", target["role"])).upper()
+            if target["role"] != "ADMIN" and role == "ADMIN":
+                return json_response(handler, HTTPStatus.FORBIDDEN, {"error": "Cannot promote users to Admin"})
+            if target["role"] == "ADMIN":
+                role = "ADMIN"
             department = str(body.get("department", target["department"])).strip() or target["department"]
             subtitle = str(body.get("subtitle", target["subtitle"])).strip() or target["subtitle"]
             new_password = str(body.get("password", "")).strip()
@@ -1308,10 +1648,9 @@ def handle_mutation(handler: SimpleHTTPRequestHandler, conn: sqlite3.Connection,
                     (name, email, role, department, subtitle, target_id),
                 )
 
-            if role == "STUDENT" and "courses" in body:
+            if role == "STUDENT" and ("courses" in body or "customSubjects" in body):
                 conn.execute("DELETE FROM enrollments WHERE student_id = ?", (target_id,))
-                for c_code in body["courses"]:
-                    conn.execute("INSERT OR IGNORE INTO enrollments (course_code, student_id) VALUES (?, ?)", (c_code, target_id))
+                _apply_student_subjects(conn, target_id, body.get("courses", []), body.get("customSubjects", []), department)
             elif role == "TEACHER":
                 conn.execute("INSERT OR IGNORE INTO teacher_preferences (teacher_id) VALUES (?)", (target_id,))
 
@@ -1452,6 +1791,27 @@ def handle_mutation(handler: SimpleHTTPRequestHandler, conn: sqlite3.Connection,
             )
             conn.commit()
             return json_response(handler, HTTPStatus.OK, {"saved": True})
+
+        if path.startswith("/api/admin/retakes/") and path.endswith("/decision") and method == "POST":
+            rid = path.split("/")[4]
+            rr = conn.execute("SELECT * FROM retake_requests WHERE id = ?", (rid,)).fetchone()
+            if not rr:
+                return json_response(handler, HTTPStatus.NOT_FOUND, {"error": "Retake request not found"})
+            decision = str(body.get("decision", "")).upper()
+            if decision not in ("APPROVE", "REJECT"):
+                return json_response(handler, HTTPStatus.BAD_REQUEST, {"error": "Invalid decision"})
+            note = str(body.get("note", "")).strip()
+            new_status = "APPROVED" if decision == "APPROVE" else "REJECTED"
+            now_str = utc_iso()
+            conn.execute(
+                "UPDATE retake_requests SET status = ?, reviewed_by = ?, review_note = ?, updated_at = ? WHERE id = ?",
+                (new_status, user["name"], note, now_str, rid),
+            )
+            if new_status == "APPROVED":
+                conn.execute("DELETE FROM student_results WHERE exam_id = ? AND student_id = ?", (rr["exam_id"], rr["student_id"]))
+                conn.execute("DELETE FROM exam_attempts WHERE exam_id = ? AND student_id = ?", (rr["exam_id"], rr["student_id"]))
+            conn.commit()
+            return json_response(handler, HTTPStatus.OK, {"status": new_status, "requestId": rid})
 
         if path.startswith("/api/admin/tickets/") and path.endswith("/reply") and method == "POST":
             tid = path.split("/")[4]

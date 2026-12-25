@@ -67,13 +67,39 @@ def init_db() -> None:
             ensure_column(conn, "exam_attempts", "total_questions", "INTEGER NOT NULL DEFAULT 0")
 
             existing = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
-            if existing == 0:
+            has_indian_seed = (
+                conn.execute("SELECT id FROM users WHERE id = 'stu_kamal' AND email = 'kamal.raj@drait.edu'").fetchone()
+                and conn.execute("SELECT id FROM users WHERE id = 'tea_poornima' AND email = 'poornima@drait.edu'").fetchone()
+                and conn.execute("SELECT code FROM courses WHERE code = 'DSA'").fetchone()
+                and conn.execute("SELECT code FROM courses WHERE code = 'CLOUD COMPUTING'").fetchone()
+            )
+            if existing == 0 or not has_indian_seed:
+                if existing > 0:
+                    conn.executescript(
+                        """
+                        PRAGMA foreign_keys = OFF;
+                        DELETE FROM proctoring_events;
+                        DELETE FROM attempt_answers;
+                        DELETE FROM student_results;
+                        DELETE FROM exam_attempts;
+                        DELETE FROM questions;
+                        DELETE FROM exams;
+                        DELETE FROM enrollments;
+                        DELETE FROM courses;
+                        DELETE FROM teacher_preferences;
+                        DELETE FROM support_tickets;
+                        DELETE FROM auth_sessions;
+                        DELETE FROM institution_settings;
+                        DELETE FROM users;
+                        PRAGMA foreign_keys = ON;
+                        """
+                    )
                 seed_data(conn)
             else:
                 if not conn.execute("SELECT id FROM users WHERE role = 'ADMIN'").fetchone():
                     conn.execute(
                         "INSERT INTO users (id, name, email, password_hash, role, subtitle, department) VALUES (?, ?, ?, ?, 'ADMIN', ?, ?)",
-                        ("adm_ops", "Assessment Admin", "admin@westbridge.edu", hash_password("admin123"), "Academic Operations", "Administration"),
+                        ("adm_ops", "Assessment Admin", "admin@drait.edu", hash_password("admin123"), "Academic Operations", "Administration"),
                     )
                 if not conn.execute("SELECT id FROM institution_settings WHERE id = 'default'").fetchone():
                     conn.execute("INSERT INTO institution_settings (id) VALUES ('default')")
@@ -87,12 +113,14 @@ def seed_data(conn: sqlite3.Connection) -> None:
     tea_pw = hash_password("teacher123")
     adm_pw = hash_password("admin123")
     users = [
-        ("stu_alex", "Alex Morgan", "alex.morgan@westbridge.edu", stu_pw, "STUDENT", "Student", "Life Sciences"),
-        ("stu_jordan", "Jordan Lee", "jordan.lee@westbridge.edu", stu_pw, "STUDENT", "Student · Candidate 024", "Natural Sciences"),
-        ("stu_priya", "Priya Patel", "priya.patel@westbridge.edu", stu_pw, "STUDENT", "Student", "Life Sciences"),
-        ("stu_marcus", "Marcus Brooks", "marcus.brooks@westbridge.edu", stu_pw, "STUDENT", "Student", "Natural Sciences"),
-        ("tea_maya", "Dr. Maya Chen", "maya.chen@westbridge.edu", tea_pw, "TEACHER", "Teacher · Sciences", "Sciences"),
-        ("adm_ops", "Assessment Admin", "admin@westbridge.edu", adm_pw, "ADMIN", "Academic Operations", "Administration"),
+        ("stu_kamal", "Kamal Raj", "kamal.raj@drait.edu", stu_pw, "STUDENT", "USN 1WB23CS041 · Sem 5", "Computer Science"),
+        ("stu_tarun", "Tarun H B", "tarun.hb@drait.edu", stu_pw, "STUDENT", "USN 1WB23CS058 · Sem 5", "Computer Science"),
+        ("stu_sohan", "Sohan H D", "sohan.hd@drait.edu", stu_pw, "STUDENT", "USN 1WB23CS052 · Sem 5", "Computer Science"),
+        ("stu_deekshith", "Deekshith B S", "deekshith.bs@drait.edu", stu_pw, "STUDENT", "USN 1WB23CS019 · Sem 5", "Computer Science"),
+        ("stu_vikas", "Vikas", "vikas@drait.edu", stu_pw, "STUDENT", "USN 1WB23CS061 · Sem 5", "Computer Science"),
+        ("stu_vijay", "Vijay", "vijay@drait.edu", stu_pw, "STUDENT", "USN 1WB23CS060 · Sem 5", "Computer Science"),
+        ("tea_poornima", "Prof. Poornima", "poornima@drait.edu", tea_pw, "TEACHER", "Professor · CSE", "Computer Science"),
+        ("adm_ops", "Assessment Admin", "admin@drait.edu", adm_pw, "ADMIN", "Academic Operations", "Administration"),
     ]
     conn.executemany(
         "INSERT INTO users (id, name, email, password_hash, role, subtitle, department) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -106,29 +134,27 @@ def seed_data(conn: sqlite3.Connection) -> None:
         INSERT INTO teacher_preferences (
             teacher_id, default_duration, fullscreen_required, tab_switch_limit,
             suspicion_threshold, shuffle_options_default, watermark_enabled, auto_release_mcq
-        ) VALUES ('tea_maya', 45, 1, 3, 60, 0, 1, 1)
+        ) VALUES ('tea_poornima', 45, 1, 3, 60, 0, 1, 1)
         """
     )
 
     courses = [
-        ("BIO 201", "Life Sciences", "Life Sciences", "tea_maya", 120),
-        ("CHEM 110", "Natural Sciences", "Natural Sciences", "tea_maya", 72),
-        ("STAT 202", "Mathematics", "Mathematics", "tea_maya", 96),
+        ("DSA", "Data Structures & Algorithms", "Computer Science & Engineering", "tea_poornima", 60),
+        ("JAVA", "Java Programming", "Computer Science & Engineering", "tea_poornima", 60),
+        ("C", "C Programming", "Computer Science & Engineering", "tea_poornima", 60),
+        ("C++", "C++ & Object-Oriented Design", "Computer Science & Engineering", "tea_poornima", 60),
+        ("CLOUD COMPUTING", "Cloud Computing & Distributed Infra", "Computer Science & Engineering", "tea_poornima", 60),
+        ("BIO 201", "Life Sciences", "Life Sciences", "tea_poornima", 120),
+        ("CHEM 110", "Natural Sciences", "Natural Sciences", "tea_poornima", 72),
+        ("STAT 202", "Mathematics", "Mathematics", "tea_poornima", 96),
     ]
     conn.executemany(
         "INSERT INTO courses (code, name, department, teacher_id, enrolled_count) VALUES (?, ?, ?, ?, ?)",
         courses,
     )
 
-    enrollments = [
-        ("BIO 201", "stu_alex"),
-        ("CHEM 110", "stu_alex"),
-        ("STAT 202", "stu_alex"),
-        ("BIO 201", "stu_jordan"),
-        ("CHEM 110", "stu_jordan"),
-        ("BIO 201", "stu_priya"),
-        ("CHEM 110", "stu_marcus"),
-    ]
+    demo_students = ["stu_kamal", "stu_tarun", "stu_sohan", "stu_deekshith", "stu_vikas", "stu_vijay"]
+    enrollments = [(c_code, sid) for c_code, *_ in courses for sid in demo_students]
     conn.executemany("INSERT INTO enrollments (course_code, student_id) VALUES (?, ?)", enrollments)
 
     default_policy = json.dumps(
@@ -147,11 +173,16 @@ def seed_data(conn: sqlite3.Connection) -> None:
     )
 
     exams = [
-        ("exam_bio201_midterm", "BIO 201", "tea_maya", "Biology 201 · Midterm", "20 multiple choice", 45, "Today, 13:00", "13:00–14:00 EDT", 120, "READY", 1, 20, default_policy),
-        ("exam_stat202_quiz2", "STAT 202", "tea_maya", "Statistics 202 · Quiz 2", "5 multiple choice", 30, "Thu, 09:30", "09:30–10:15 EDT", 96, "SCHEDULED", 1, 5, default_policy),
-        ("exam_chem110_lab", "CHEM 110", "tea_maya", "Chemistry 110 · Lab quiz", "5 multiple choice", 25, "Fri, 14:00", "14:00–15:00 EDT", 72, "SCHEDULED", 1, 5, default_policy),
-        ("exam_bio201_genetics", "BIO 201", "tea_maya", "Biology 201 · Genetics quiz", "8 multiple choice", 20, "Not scheduled", "Window not set", 120, "DRAFT", 0, 12, default_policy),
-        ("exam_chem110_midterm", "CHEM 110", "tea_maya", "Chemistry 110 · Midterm", "25 multiple choice", 60, "Today, 10:00", "10:00–11:00 EDT", 72, "LIVE_ATTENTION", 1, 25, default_policy),
+        ("exam_dsa_quiz", "DSA", "tea_poornima", "DSA · Data Structures & Algorithms Quiz", "5 multiple choice", 30, "Today, 11:00", "11:00–12:00 IST", 60, "READY", 1, 5, default_policy),
+        ("exam_java_quiz", "JAVA", "tea_poornima", "JAVA · Object-Oriented Java Quiz", "5 multiple choice", 30, "Today, 14:00", "14:00–15:00 IST", 60, "READY", 1, 5, default_policy),
+        ("exam_cloud_quiz", "CLOUD COMPUTING", "tea_poornima", "Cloud Computing · Architecture & Services", "5 multiple choice", 30, "Today, 16:00", "16:00–17:00 IST", 60, "READY", 1, 5, default_policy),
+        ("exam_c_quiz", "C", "tea_poornima", "C · Pointers & Memory Fundamentals", "5 multiple choice", 25, "Thu, 10:00", "10:00–11:00 IST", 60, "SCHEDULED", 1, 5, default_policy),
+        ("exam_cpp_quiz", "C++", "tea_poornima", "C++ · Templates & STL Quiz", "5 multiple choice", 30, "Fri, 11:30", "11:30–12:30 IST", 60, "SCHEDULED", 1, 5, default_policy),
+        ("exam_bio201_midterm", "BIO 201", "tea_poornima", "Biology 201 · Midterm", "20 multiple choice", 45, "Today, 13:00", "13:00–14:00 IST", 120, "READY", 1, 20, default_policy),
+        ("exam_stat202_quiz2", "STAT 202", "tea_poornima", "Statistics 202 · Quiz 2", "5 multiple choice", 30, "Thu, 09:30", "09:30–10:15 IST", 96, "SCHEDULED", 1, 5, default_policy),
+        ("exam_chem110_lab", "CHEM 110", "tea_poornima", "Chemistry 110 · Lab quiz", "5 multiple choice", 25, "Fri, 14:00", "14:00–15:00 IST", 72, "SCHEDULED", 1, 5, default_policy),
+        ("exam_bio201_genetics", "BIO 201", "tea_poornima", "Biology 201 · Genetics quiz", "8 multiple choice", 20, "Not scheduled", "Window not set", 120, "DRAFT", 0, 12, default_policy),
+        ("exam_chem110_midterm", "CHEM 110", "tea_poornima", "Chemistry 110 · Midterm", "25 multiple choice", 60, "Today, 10:00", "10:00–11:00 IST", 72, "LIVE_ATTENTION", 1, 25, default_policy),
     ]
     conn.executemany(
         """
@@ -234,6 +265,52 @@ def seed_data(conn: sqlite3.Connection) -> None:
             (f"q_gen_{idx}", idx, prompt, json.dumps(opts), correct_idx),
         )
 
+    engineering_question_sets = {
+        "exam_dsa_quiz": [
+            ("What is the worst-case time complexity of searching for an element in a balanced Binary Search Tree (AVL / Red-Black)?", ["O(1)", "O(log n)", "O(n)", "O(n log n)"], 1),
+            ("Which data structure uses LIFO (Last In, First Out) ordering for element removal?", ["Queue", "Stack", "Min-Heap", "Hash Table"], 1),
+            ("Which graph traversal algorithm guarantees the shortest path in an unweighted graph?", ["Depth-First Search (DFS)", "Breadth-First Search (BFS)", "Kruskal's Algorithm", "Topological Sort"], 1),
+            ("In a min-heap array (0-indexed), what is the index of the left child of node at index i?", ["2i", "2i + 1", "2i + 2", "(i - 1) / 2"], 1),
+            ("Which sorting algorithm has an average-case time complexity of O(n log n) and uses divide-and-conquer with merging?", ["Insertion Sort", "Bubble Sort", "Merge Sort", "Selection Sort"], 2),
+        ],
+        "exam_java_quiz": [
+            ("Which keyword prevents a Java class from being subclassed (inherited)?", ["static", "abstract", "final", "volatile"], 2),
+            ("Which Java collection guarantees unique elements with O(1) average lookup and no guaranteed iteration order?", ["ArrayList", "HashSet", "TreeMap", "LinkedList"], 1),
+            ("What is the entry point method signature required for running a standalone Java application?", ["public void main(String args)", "public static void main(String[] args)", "private static int main(String[] args)", "void static main()"], 1),
+            ("Which mechanism allows a subclass in Java to provide a specific implementation of a method declared in its superclass?", ["Method Overloading", "Method Overriding", "Encapsulation", "Constructor Chaining"], 1),
+            ("Which Java interface must an object implement to be used inside a try-with-resources statement?", ["Serializable", "Comparable", "AutoCloseable", "Cloneable"], 2),
+        ],
+        "exam_c_quiz": [
+            ("In C, which operator returns the memory address of a variable?", ["*", "&", "->", "%"], 1),
+            ("Which standard library function allocates a block of memory on the heap and initializes all bytes to zero?", ["malloc()", "calloc()", "realloc()", "free()"], 1),
+            ("What does sizeof(char) evaluate to in standard C?", ["1 byte", "2 bytes", "4 bytes", "Compiler dependent"], 0),
+            ("Which keyword prevents a global variable in C from being accessed outside its translation unit (source file)?", ["extern", "auto", "static", "register"], 2),
+            ("What is the result of dereferencing a NULL pointer in C?", ["Returns 0 safely", "Undefined behavior (typically segmentation fault)", "Allocates memory automatically", "Compile-time syntax error"], 1),
+        ],
+        "exam_cpp_quiz": [
+            ("Which C++ feature binds a function call to the overridden method of the actual derived object at runtime?", ["Function overloading", "Virtual functions (dynamic dispatch)", "Inline expansion", "Friend functions"], 1),
+            ("In C++ RAII (Resource Acquisition Is Initialization), when is a local object's destructor automatically invoked?", ["Only when delete is called", "When the object goes out of scope", "At program startup", "Never for stack objects"], 1),
+            ("Which C++ smart pointer enforces sole ownership and cannot be copied (only moved)?", ["std::shared_ptr", "std::weak_ptr", "std::unique_ptr", "std::auto_ptr"], 2),
+            ("Which STL container provides contiguous memory storage and O(1) amortized push_back()?", ["std::list", "std::vector", "std::set", "std::deque"], 1),
+            ("What does the 'const' qualifier after a member function signature indicate in C++?", ["The function returns a constant pointer", "The member function cannot modify non-mutable data members of *this", "The function can only be called once", "The function is evaluated at compile time only"], 1),
+        ],
+        "exam_cloud_quiz": [
+            ("Which cloud service model provides virtualized compute, storage, and networking while the customer manages the OS and applications?", ["SaaS (Software as a Service)", "PaaS (Platform as a Service)", "IaaS (Infrastructure as a Service)", "FaaS (Function as a Service)"], 2),
+            ("What is the primary purpose of an Auto Scaling Group paired with a Load Balancer in cloud architecture?", ["Encrypt SQLite files locally", "Adjust compute capacity dynamically and distribute incoming traffic across healthy instances", "Replace DNS resolution", "Disable container orchestration"], 1),
+            ("Which technology packages an application and its dependencies into an isolated, lightweight user-space unit sharing the host OS kernel?", ["Type-1 Hypervisor VM", "Container (e.g., Docker / OCI)", "Bare-metal RAID", "VLAN trunking"], 1),
+            ("In cloud storage systems, what does S3/Object Storage offer compared to local instance block storage?", ["Ephemeral disk cleared on reboot", "High-durability, REST-accessible unstructured object storage decoupled from compute lifecycle", "Direct L1 CPU cache access", "Kernel-level swap memory"], 1),
+            ("What is the Shared Responsibility Model in public cloud computing?", ["The cloud provider manages physical/infrastructure security while the customer secures data, IAM, and OS/app configurations", "Customers own physical data centers", "Cloud providers guarantee zero application bugs", "All compliance is disabled in staging"], 0),
+        ],
+    }
+
+    for eid, qlist in engineering_question_sets.items():
+        prefix = eid.replace("exam_", "q_")
+        for idx, (prompt, opts, correct_idx) in enumerate(qlist, start=1):
+            conn.execute(
+                "INSERT INTO questions (id, exam_id, position, question_type, prompt, options_json, correct_index, points) VALUES (?, ?, ?, 'SINGLE_ANSWER', ?, ?, ?, 1)",
+                (f"{prefix}_{idx}", eid, idx, prompt, json.dumps(opts), correct_idx),
+            )
+
     now = utc_now()
     conn.execute(
         """
@@ -241,7 +318,7 @@ def seed_data(conn: sqlite3.Connection) -> None:
             id, exam_id, student_id, active_session_token, started_at, expires_at,
             status, suspicion_score, strike_count, max_strikes, max_score, total_questions,
             question_order_json, option_maps_json
-        ) VALUES (?, 'exam_chem110_midterm', 'stu_jordan', 'live_tok_024', ?, ?, 'FLAGGED', 20, 1, 3, 25, 25, '[]', '{}')
+        ) VALUES (?, 'exam_chem110_midterm', 'stu_tarun', 'live_tok_024', ?, ?, 'FLAGGED', 20, 1, 3, 25, 25, '[]', '{}')
         """,
         ("att_live_024", utc_iso(now - timedelta(minutes=35)), utc_iso(now + timedelta(minutes=25))),
     )
@@ -251,24 +328,26 @@ def seed_data(conn: sqlite3.Connection) -> None:
             id, exam_id, student_id, active_session_token, started_at, expires_at,
             status, suspicion_score, strike_count, max_strikes, max_score, total_questions,
             question_order_json, option_maps_json
-        ) VALUES (?, 'exam_chem110_midterm', 'stu_marcus', 'live_tok_051', ?, ?, 'IN_PROGRESS', 0, 0, 3, 25, 25, '[]', '{}')
+        ) VALUES (?, 'exam_chem110_midterm', 'stu_sohan', 'live_tok_051', ?, ?, 'IN_PROGRESS', 0, 0, 3, 25, 25, '[]', '{}')
         """,
         ("att_live_051", utc_iso(now - timedelta(minutes=34)), utc_iso(now + timedelta(minutes=26))),
     )
     conn.execute(
-        "INSERT INTO proctoring_events (id, attempt_id, event_type, severity, weight_applied, details, resolved, created_at) VALUES ('evt_024_1', 'att_live_024', 'CONNECTION_INTERRUPTED', 'AMBER', 5, 'Candidate 024 · Network drop for 14s · With the proctor', 0, ?)",
+        "INSERT INTO proctoring_events (id, attempt_id, event_type, severity, weight_applied, details, resolved, created_at) VALUES ('evt_024_1', 'att_live_024', 'CONNECTION_INTERRUPTED', 'AMBER', 5, 'Tarun H B · Network drop for 14s · Reconnected', 0, ?)",
         (utc_iso(now - timedelta(minutes=4)),),
     )
     conn.execute(
-        "INSERT INTO proctoring_events (id, attempt_id, event_type, severity, weight_applied, details, resolved, created_at) VALUES ('evt_024_2', 'att_live_024', 'TAB_SWITCH', 'AMBER', 15, 'Candidate 024 · Window lost focus for 6.2s (Strike 1/3)', 0, ?)",
+        "INSERT INTO proctoring_events (id, attempt_id, event_type, severity, weight_applied, details, resolved, created_at) VALUES ('evt_024_2', 'att_live_024', 'TAB_SWITCH', 'AMBER', 15, 'Tarun H B · Window lost focus for 6.2s (Strike 1/3)', 0, ?)",
         (utc_iso(now - timedelta(minutes=2)),),
     )
 
     results = [
-        ("res_bio_lab", "stu_alex", None, "BIO 201", "Biology 201 · Lab report", "15 Sep 2026", "15 Sep", None, 20.0, "NEEDS_GRADING", "Submitted · Grade pending", None),
-        ("res_bio_quiz1", "stu_alex", None, "BIO 201", "Biology 201 · Quiz 1", "14 Sep 2026", "14 Sep", 18.0, 20.0, "RELEASED", "Strong grasp of cell transport pathways.", None),
-        ("res_chem_quiz2", "stu_jordan", None, "CHEM 110", "Chemistry 110 · Quiz 2", "15 Sep 2026", "15 Sep", 19.0, 20.0, "AWAITING_APPROVAL", "Well-balanced stoichiometry derivations.", None),
-        ("res_bio_lab_priya", "stu_priya", None, "BIO 201", "Biology 201 · Lab report", "15 Sep 2026", "15 Sep", None, 20.0, "NEEDS_GRADING", "", None),
+        ("res_bio_lab", "stu_kamal", None, "BIO 201", "Biology 201 · Lab report", "15 Sep 2026", "15 Sep", None, 20.0, "NEEDS_GRADING", "Submitted · Grade pending", None),
+        ("res_bio_quiz1", "stu_kamal", None, "BIO 201", "Biology 201 · Quiz 1", "14 Sep 2026", "14 Sep", 18.0, 20.0, "RELEASED", "Strong grasp of cell transport pathways.", None),
+        ("res_chem_quiz2", "stu_tarun", None, "CHEM 110", "Chemistry 110 · Quiz 2", "15 Sep 2026", "15 Sep", 19.0, 20.0, "AWAITING_APPROVAL", "Well-balanced stoichiometry derivations.", None),
+        ("res_bio_lab_deekshith", "stu_deekshith", None, "BIO 201", "Biology 201 · Lab report", "15 Sep 2026", "15 Sep", None, 20.0, "NEEDS_GRADING", "", None),
+        ("res_bio_quiz1_vikas", "stu_vikas", None, "BIO 201", "Biology 201 · Quiz 1", "14 Sep 2026", "14 Sep", 17.0, 20.0, "RELEASED", "Consistent accuracy across cellular metabolism items.", None),
+        ("res_bio_quiz1_vijay", "stu_vijay", None, "BIO 201", "Biology 201 · Quiz 1", "14 Sep 2026", "14 Sep", 19.0, 20.0, "RELEASED", "Excellent analytical responses.", None),
     ]
     conn.executemany(
         """
@@ -283,24 +362,24 @@ def seed_data(conn: sqlite3.Connection) -> None:
     tickets = [
         (
             "tkt_stu_demo1",
-            "stu_alex",
+            "stu_kamal",
             "STUDENT",
             "Technical / Fullscreen",
             "Accidental OS notification during practice check",
             "A system update popup appeared while testing readiness. Requesting confirmation that notifications won't cause permanent lockout.",
             "MEDIUM",
             "IN_REVIEW",
-            "Reviewed by Academic Operations: Teachers can immediately reset accidental strikes via Re-enable student.",
+            "Reviewed by Academic Operations: Prof. Poornima can immediately reset accidental strikes via Re-enable student.",
             utc_iso(now - timedelta(hours=3)),
             utc_iso(now - timedelta(hours=2)),
         ),
         (
             "tkt_tea_demo1",
-            "tea_maya",
+            "tea_poornima",
             "TEACHER",
             "Roster / Exam Setup",
-            "Add 4 transfer students to BIO 201 Midterm",
-            "Four late-registered students need access to Biology 201 · Midterm before 13:00 EDT.",
+            "Add transfer students to BIO 201 Midterm",
+            "Confirmed enrollment for Kamal Raj, Tarun H B, Sohan H D, Deekshith B S, Vikas, and Vijay before exam start.",
             "HIGH",
             "OPEN",
             "",

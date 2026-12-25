@@ -503,10 +503,11 @@ export class AdminController {
       name: "",
       email: "",
       role: defaultRole || "STUDENT",
-      department: "Life Sciences",
+      department: "Computer Science & Engineering",
       subtitle: "",
       courses: courses.map((c) => c.code),
     };
+    const customSubjectsList = [];
 
     this.app.showModal(`
       <div class="modal-header">
@@ -520,22 +521,26 @@ export class AdminController {
       <div class="grid-2">
         <div class="form-group">
           <label class="form-label">Full name</label>
-          <input class="form-input" id="usr-name" value="${escapeHtml(u.name)}" placeholder="e.g. Jordan Rivera" />
+          <input class="form-input" id="usr-name" value="${escapeHtml(u.name)}" placeholder="e.g. Kiran Kumar" />
         </div>
         <div class="form-group">
           <label class="form-label">Role</label>
-          <select class="form-select" id="usr-role">
-            <option value="STUDENT" ${u.role === "STUDENT" ? "selected" : ""}>Student</option>
-            <option value="TEACHER" ${u.role === "TEACHER" ? "selected" : ""}>Teacher</option>
-            <option value="ADMIN" ${u.role === "ADMIN" ? "selected" : ""}>Admin</option>
-          </select>
+          ${
+            u.role === "ADMIN"
+              ? `<input class="form-input" value="Admin" disabled />
+                 <input type="hidden" id="usr-role" value="ADMIN" />`
+              : `<select class="form-select" id="usr-role">
+                   <option value="STUDENT" ${u.role === "STUDENT" ? "selected" : ""}>Student</option>
+                   <option value="TEACHER" ${u.role === "TEACHER" ? "selected" : ""}>Teacher</option>
+                 </select>`
+          }
         </div>
       </div>
 
       <div class="grid-2">
         <div class="form-group">
           <label class="form-label">University email</label>
-          <input type="email" class="form-input" id="usr-email" value="${escapeHtml(u.email)}" placeholder="name@westbridge.edu" />
+          <input type="email" class="form-input" id="usr-email" value="${escapeHtml(u.email)}" placeholder="name@drait.edu" />
         </div>
         <div class="form-group">
           <label class="form-label">${isEdit ? "New password (leave blank to keep)" : "Initial password"}</label>
@@ -546,17 +551,17 @@ export class AdminController {
       <div class="grid-2">
         <div class="form-group">
           <label class="form-label">Department</label>
-          <input class="form-input" id="usr-dept" value="${escapeHtml(u.department)}" placeholder="e.g. Life Sciences" />
+          <input class="form-input" id="usr-dept" value="${escapeHtml(u.department)}" placeholder="e.g. Computer Science & Engineering" />
         </div>
         <div class="form-group">
           <label class="form-label">Display subtitle (optional)</label>
-          <input class="form-input" id="usr-sub" value="${escapeHtml(u.subtitle || "")}" placeholder="e.g. Student · Class of 2027" />
+          <input class="form-input" id="usr-sub" value="${escapeHtml(u.subtitle || "")}" placeholder="e.g. USN 1WB23CS070 · Sem 5" />
         </div>
       </div>
 
       <div class="form-group" id="usr-courses-wrap" style="display:${u.role === "STUDENT" ? "block" : "none"};">
-        <label class="form-label">Enrolled courses (for student exam visibility)</label>
-        <div style="display:flex;flex-wrap:wrap;gap:10px;padding:10px;border:1px solid var(--border-default);border-radius:8px;background:var(--bg-canvas);">
+        <label class="form-label">Enrolled subjects (engineering &amp; custom subjects)</label>
+        <div style="display:flex;flex-wrap:wrap;gap:10px;padding:10px;border:1px solid var(--border-default);border-radius:8px;background:var(--bg-canvas);margin-bottom:8px;">
           ${courses
             .map(
               (c) => `
@@ -568,6 +573,11 @@ export class AdminController {
             )
             .join("")}
         </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input class="form-input" id="usr-custom-subj" placeholder="Enter custom subject manually (e.g. Operating Systems, AI 401)" style="flex:1;" />
+          <button type="button" class="btn btn-outline btn-sm" id="btn-add-custom-subj">${icons.plus(13)} Add subject</button>
+        </div>
+        <div id="usr-custom-subj-tags" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"></div>
       </div>
 
       <div id="usr-error" style="color:var(--red-700);font-size:12.5px;margin-bottom:10px;display:none;"></div>
@@ -578,6 +588,51 @@ export class AdminController {
       </div>
     `);
 
+    const renderCustomTags = () => {
+      const tagsEl = document.getElementById("usr-custom-subj-tags");
+      if (!tagsEl) return;
+      tagsEl.innerHTML = customSubjectsList
+        .map(
+          (subj, idx) => `
+          <span class="pill pill-blue" style="gap:6px;">
+            <span>${escapeHtml(subj)}</span>
+            <button type="button" data-rm-custom="${idx}" style="border:none;background:transparent;color:inherit;cursor:pointer;font-weight:700;padding:0;" aria-label="Remove">&times;</button>
+          </span>
+        `
+        )
+        .join("");
+      tagsEl.querySelectorAll("[data-rm-custom]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          customSubjectsList.splice(Number(btn.dataset.rmCustom), 1);
+          renderCustomTags();
+        });
+      });
+    };
+
+    const addCustomFromInput = () => {
+      const inp = document.getElementById("usr-custom-subj");
+      if (!inp) return;
+      const parts = inp.value
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      parts.forEach((p) => {
+        if (!customSubjectsList.some((x) => x.toLowerCase() === p.toLowerCase())) {
+          customSubjectsList.push(p);
+        }
+      });
+      inp.value = "";
+      renderCustomTags();
+    };
+
+    document.getElementById("btn-add-custom-subj")?.addEventListener("click", addCustomFromInput);
+    document.getElementById("usr-custom-subj")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addCustomFromInput();
+      }
+    });
+
     const roleSelect = document.getElementById("usr-role");
     const coursesWrap = document.getElementById("usr-courses-wrap");
     roleSelect?.addEventListener("change", () => {
@@ -587,14 +642,16 @@ export class AdminController {
     document.getElementById("modal-close-btn")?.addEventListener("click", () => this.app.closeModal());
     document.getElementById("modal-cancel-btn")?.addEventListener("click", () => this.app.closeModal());
     document.getElementById("modal-save-user")?.addEventListener("click", async () => {
+      addCustomFromInput();
       const payload = {
         name: document.getElementById("usr-name").value.trim(),
         email: document.getElementById("usr-email").value.trim(),
         role: document.getElementById("usr-role").value,
         password: document.getElementById("usr-password").value,
-        department: document.getElementById("usr-dept").value.trim() || "Sciences",
+        department: document.getElementById("usr-dept").value.trim() || "Computer Science & Engineering",
         subtitle: document.getElementById("usr-sub").value.trim(),
         courses: Array.from(document.querySelectorAll(".usr-course-cb:checked")).map((cb) => cb.value),
+        customSubjects: customSubjectsList,
       };
       const errEl = document.getElementById("usr-error");
       try {
@@ -801,37 +858,93 @@ export class AdminController {
             </table>
           </div>
 
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h3 class="card-title">Institution incident feed</h3>
-                <p class="card-sub">Recent anti-cheat events</p>
+          <div style="display:flex;flex-direction:column;gap:16px;">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Retake permission requests</h3>
+                  <p class="card-sub">${(data.retakeRequests || []).filter((r) => r.status === "PENDING").length} pending approval</p>
+                </div>
+              </div>
+              <div style="max-height:240px;overflow-y:auto;">
+                ${
+                  (data.retakeRequests || []).length === 0
+                    ? `<p class="row-sub">No retake requests yet.</p>`
+                    : (data.retakeRequests || [])
+                        .map((r) => {
+                          const pill =
+                            r.status === "APPROVED"
+                              ? `<span class="pill pill-green">Approved</span>`
+                              : r.status === "REJECTED"
+                              ? `<span class="pill pill-red">Declined</span>`
+                              : `<span class="pill pill-amber">Pending</span>`;
+                          return `
+                            <div class="info-stack-row" style="flex-direction:column;gap:6px;">
+                              <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:8px;">
+                                <strong style="font-size:12.5px;">${escapeHtml(r.student_name)} · ${escapeHtml(r.course_code)}</strong>
+                                ${pill}
+                              </div>
+                              <div class="row-sub">${escapeHtml(r.exam_title)}</div>
+                              <div style="font-size:12px;color:var(--text-secondary);">"${escapeHtml(r.reason)}"</div>
+                              ${
+                                r.status === "PENDING"
+                                  ? `<div style="display:flex;gap:6px;">
+                                      <button class="btn btn-primary btn-sm" data-adm-retake="APPROVE" data-rid="${escapeHtml(r.id)}">Approve Retake</button>
+                                      <button class="btn btn-outline btn-sm" data-adm-retake="REJECT" data-rid="${escapeHtml(r.id)}">Decline</button>
+                                    </div>`
+                                  : ""
+                              }
+                            </div>
+                          `;
+                        })
+                        .join("")
+                }
               </div>
             </div>
-            <div style="max-height:420px;overflow-y:auto;">
-              ${
-                data.events.length === 0
-                  ? `<p class="row-sub">No events logged.</p>`
-                  : data.events
-                      .map(
-                        (ev) => `
-                      <div class="info-stack-row">
-                        <span class="soft-icon-box ${ev.severity === "RED" ? "soft-icon-red" : "soft-icon-amber"}">${icons.alertTriangle(14)}</span>
-                        <div>
-                          <div class="row-primary" style="font-size:12.5px;">${escapeHtml(ev.student_name)} · ${escapeHtml(ev.event_type)}</div>
-                          <div class="row-sub">${escapeHtml(ev.details)}</div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Institution incident feed</h3>
+                  <p class="card-sub">Recent anti-cheat events</p>
+                </div>
+              </div>
+              <div style="max-height:320px;overflow-y:auto;">
+                ${
+                  data.events.length === 0
+                    ? `<p class="row-sub">No events logged.</p>`
+                    : data.events
+                        .map(
+                          (ev) => `
+                        <div class="info-stack-row">
+                          <span class="soft-icon-box ${ev.severity === "RED" ? "soft-icon-red" : "soft-icon-amber"}">${icons.alertTriangle(14)}</span>
+                          <div>
+                            <div class="row-primary" style="font-size:12.5px;">${escapeHtml(ev.student_name)} · ${escapeHtml(ev.event_type)}</div>
+                            <div class="row-sub">${escapeHtml(ev.details)}</div>
+                          </div>
                         </div>
-                      </div>
-                    `
-                      )
-                      .join("")
-              }
+                      `
+                        )
+                        .join("")
+                }
+              </div>
             </div>
           </div>
         </div>
       `;
 
       document.getElementById("btn-admin-refresh-live")?.addEventListener("click", load);
+      container.querySelectorAll("[data-adm-retake]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          await apiRequest(`/api/admin/retakes/${btn.dataset.rid}/decision`, {
+            method: "POST",
+            body: JSON.stringify({ decision: btn.dataset.admRetake }),
+          });
+          this.app.toast(btn.dataset.admRetake === "APPROVE" ? "Retake approved" : "Retake declined", "success");
+          this.app.refreshNotificationBadge(true);
+          load();
+        });
+      });
       container.querySelectorAll("[data-adm-action]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           await apiRequest(`/api/admin/live/attempts/${btn.dataset.att}/action`, {

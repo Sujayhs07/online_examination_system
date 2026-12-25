@@ -117,8 +117,11 @@ export class AntiCheatMonitor {
   async requestFullscreen() {
     try {
       if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-        await document.documentElement.requestFullscreen();
-        return true;
+        await Promise.race([
+          document.documentElement.requestFullscreen().then(() => true),
+          new Promise((resolve) => setTimeout(() => resolve(Boolean(document.fullscreenElement)), 350)),
+        ]);
+        return Boolean(document.fullscreenElement);
       }
       return Boolean(document.fullscreenElement);
     } catch {

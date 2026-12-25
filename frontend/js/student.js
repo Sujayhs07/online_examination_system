@@ -219,7 +219,7 @@ export class StudentController {
                     <td>${pill}</td>
                     <td style="text-align:right;">
                       <button class="btn btn-outline btn-sm" data-open-instructions="${escapeHtml(ex.id)}">
-                        ${submitted ? "View marks / retake" : inProg ? "Resume" : "Instructions"}
+                        ${submitted ? (ex.retakeRequest?.status === "PENDING" ? "Retake pending" : "View marks") : inProg ? "Resume" : "Instructions"}
                       </button>
                     </td>
                   </tr>
@@ -560,9 +560,24 @@ export class StudentController {
                       <button class="btn btn-primary" style="width:100%;margin-bottom:8px;" id="btn-view-receipt">
                         View marks & receipt
                       </button>
-                      <button class="btn btn-outline" style="width:100%;" id="btn-retake-demo">
-                        Reset & retake demo attempt
-                      </button>
+                      ${
+                        exam.retakeRequest?.status === "PENDING"
+                          ? `<div class="alert-box" style="background:var(--amber-50);border-color:var(--amber-200);color:var(--amber-700);font-size:12px;margin:8px 0 0;">
+                              ${icons.clock(14)} <span>Retake permission requested (${escapeHtml(exam.retakeRequest.target_role)}). Waiting for Teacher/Admin approval.</span>
+                            </div>`
+                          : `
+                            ${
+                              exam.retakeRequest?.status === "REJECTED"
+                                ? `<div class="alert-box" style="background:var(--red-50);border-color:var(--red-200);color:var(--red-700);font-size:12px;margin-bottom:8px;">
+                                    ${icons.alertTriangle(14)} <span>Retake declined${exam.retakeRequest.reviewed_by ? ` by ${escapeHtml(exam.retakeRequest.reviewed_by)}` : ""}${exam.retakeRequest.review_note ? `: ${escapeHtml(exam.retakeRequest.review_note)}` : "."}</span>
+                                  </div>`
+                                : ""
+                            }
+                            <button class="btn btn-outline" style="width:100%;" id="btn-request-retake">
+                              Request retake permission
+                            </button>
+                          `
+                      }
                     `
                     : `
                       <button class="btn btn-primary" style="width:100%;" id="btn-start-exam">
@@ -570,7 +585,9 @@ export class StudentController {
                       </button>
                     `
                 }
-                <p class="row-sub" style="text-align:center;margin-top:10px;">Starting enters fullscreen immediately and uses your attempt.</p>
+                <p class="row-sub" style="text-align:center;margin-top:10px;">
+                  ${alreadySubmitted ? "Students cannot self-retake submitted exams without Teacher or Admin approval." : "Starting enters fullscreen immediately and uses your attempt."}
+                </p>
               </div>
             </div>
           </div>
@@ -583,37 +600,95 @@ export class StudentController {
     });
 
     document.getElementById("btn-start-exam")?.addEventListener("click", async () => {
-      // Request fullscreen synchronously inside the user click gesture!
-      let fsOk = false;
+      // Request fullscreen synchronously inside the user click gesture with a short fallback timeout
+      let fsOk = Boolean(document.fullscreenElement);
+      let fsTimedOut = false;
       try {
-        if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-          await document.documentElement.requestFullscreen();
-          fsOk = true;
-        } else {
-          fsOk = Boolean(document.fullscreenElement);
+        if (!fsOk && document.documentElement.requestFullscreen) {
+          const outcome = await Promise.race([
+            document.documentElement.requestFullscreen().then(() => "ok"),
+            new Promise((resolve) => setTimeout(() => resolve("timeout"), 350)),
+          ]);
+          fsOk = Boolean(document.fullscreenElement) || outcome === "ok";
+          fsTimedOut = outcome === "timeout" && !document.fullscreenElement;
+        } else if (!document.documentElement.requestFullscreen) {
+          fsTimedOut = true;
         }
       } catch {
         fsOk = false;
+      }
+      if (fsTimedOut) {
+        fsOk = true;
+        this.app.toast("Fullscreen blocked by browser view; tab & focus lockdown active.", "warn");
       }
       this.startExam(exam.id, false, fsOk);
     });
 
-    document.getElementById("btn-retake-demo")?.addEventListener("click", async () => {
-      let fsOk = false;
-      try {
-        if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-          await document.documentElement.requestFullscreen();
-          fsOk = true;
-        }
-      } catch {
-        fsOk = false;
-      }
-      this.startExam(exam.id, true, fsOk);
+    document.getElementById("btn-request-retake")?.addEventListener("click", () => {
+      this.openRetakeRequestModal(exam);
     });
 
     document.getElementById("btn-view-receipt")?.addEventListener("click", async () => {
       const { receipt } = await apiRequest(`/api/student/attempts/${exam.attempt.id}/receipt`);
       this.renderSubmitted(receipt);
+    });
+  }
+
+  openRetakeRequestModal(exam) {
+    this.app.showModal(`
+      <div class="modal-header">
+        <div>
+          <h3 class="card-title" style="font-size:17px;">Request Exam Retake Permission</h3>
+          <p class="card-sub">${escapeHtml(exam.title)} · Requires Teacher or Admin approval</p>
+        </div>
+        <button class="btn btn-outline btn-sm" id="modal-close-btn">Close</button>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="retake-target">Request permission from</label>
+        <select class="form-select" id="retake-target">
+          <option value="BOTH">Both Teacher (${escapeHtml(exam.teacher_name)}) &amp; Admin</option>
+          <option value="TEACHER">Teacher only (${escapeHtml(exam.teacher_name)})</option>
+          <option value="ADMIN">Admin only (Assessment Admin)</option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="retake-reason">Reason for retake request</label>
+        <textarea class="form-textarea" id="retake-reason" rows="3" placeholder="Explain why you need permission to retake this exam (e.g. accidental submission, power/network interruption)..." required></textarea>
+      </div>
+
+      <div id="retake-err" style="color:var(--red-700);font-size:12.5px;margin-bottom:10px;display:none;"></div>
+
+      <div style="display:flex;justify-content:flex-end;gap:10px;">
+        <button class="btn btn-outline" id="modal-cancel-btn">Cancel</button>
+        <button class="btn btn-primary" id="btn-submit-retake-req">Send Permission Request</button>
+      </div>
+    `);
+
+    document.getElementById("modal-close-btn")?.addEventListener("click", () => this.app.closeModal());
+    document.getElementById("modal-cancel-btn")?.addEventListener("click", () => this.app.closeModal());
+    document.getElementById("btn-submit-retake-req")?.addEventListener("click", async () => {
+      const targetRole = document.getElementById("retake-target").value;
+      const reason = document.getElementById("retake-reason").value.trim();
+      const errEl = document.getElementById("retake-err");
+      if (!reason) {
+        errEl.textContent = "Please enter a reason for your retake request.";
+        errEl.style.display = "block";
+        return;
+      }
+      try {
+        await apiRequest(`/api/student/exams/${exam.id}/request-retake`, {
+          method: "POST",
+          body: JSON.stringify({ targetRole, reason }),
+        });
+        this.app.closeModal();
+        this.app.toast("Retake permission request sent to Teacher / Admin notifications", "success");
+        this.openInstructions(exam.id);
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = "block";
+      }
     });
   }
 

@@ -414,7 +414,7 @@ export class TeacherController {
       </div>
 
       <label class="toggle-row" style="margin-bottom:14px;">
-        <span style="font-size:12.5px;">Enroll demo student (Alex Morgan) so new exams appear in Student view</span>
+        <span style="font-size:12.5px;">Enroll demo students (Kamal Raj, Tarun H B, Sohan H D, Deekshith B S, Vikas, Vijay)</span>
         <input type="checkbox" id="cr-enroll-demo" checked />
       </label>
 
@@ -463,7 +463,7 @@ export class TeacherController {
       <div class="page-header">
         <div>
           <h1 class="page-title">My classes</h1>
-          <p class="page-subtitle">Course enrollments and candidate rosters assigned to Dr. Maya Chen.</p>
+          <p class="page-subtitle">Course enrollments and candidate rosters assigned to ${escapeHtml(this.app.currentUser?.name || "Prof. Poornima")}.</p>
         </div>
         <button class="btn btn-primary" id="btn-add-course">${icons.plus(14)} Add course</button>
       </div>
@@ -919,38 +919,94 @@ export class TeacherController {
             </table>
           </div>
 
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h3 class="card-title">Proctoring event feed</h3>
-                <p class="card-sub">Latest anti-cheat telemetry</p>
+          <div style="display:flex;flex-direction:column;gap:16px;">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Retake permission requests</h3>
+                  <p class="card-sub">${(data.retakeRequests || []).filter((r) => r.status === "PENDING").length} pending approval</p>
+                </div>
+              </div>
+              <div style="max-height:240px;overflow-y:auto;">
+                ${
+                  (data.retakeRequests || []).length === 0
+                    ? `<p class="row-sub">No retake requests yet.</p>`
+                    : (data.retakeRequests || [])
+                        .map((r) => {
+                          const pill =
+                            r.status === "APPROVED"
+                              ? `<span class="pill pill-green">Approved</span>`
+                              : r.status === "REJECTED"
+                              ? `<span class="pill pill-red">Declined</span>`
+                              : `<span class="pill pill-amber">Pending</span>`;
+                          return `
+                            <div class="info-stack-row" style="flex-direction:column;gap:6px;">
+                              <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:8px;">
+                                <strong style="font-size:12.5px;">${escapeHtml(r.student_name)} · ${escapeHtml(r.course_code)}</strong>
+                                ${pill}
+                              </div>
+                              <div class="row-sub">${escapeHtml(r.exam_title)}</div>
+                              <div style="font-size:12px;color:var(--text-secondary);">"${escapeHtml(r.reason)}"</div>
+                              ${
+                                r.status === "PENDING"
+                                  ? `<div style="display:flex;gap:6px;">
+                                      <button class="btn btn-primary btn-sm" data-tea-retake="APPROVE" data-rid="${escapeHtml(r.id)}">Approve Retake</button>
+                                      <button class="btn btn-outline btn-sm" data-tea-retake="REJECT" data-rid="${escapeHtml(r.id)}">Decline</button>
+                                    </div>`
+                                  : ""
+                              }
+                            </div>
+                          `;
+                        })
+                        .join("")
+                }
               </div>
             </div>
-            <div style="max-height:420px;overflow-y:auto;">
-              ${
-                data.events.length === 0
-                  ? `<p class="row-sub">No events logged yet.</p>`
-                  : data.events
-                      .map((ev) => {
-                        const iconTone = ev.severity === "RED" ? "soft-icon-red" : "soft-icon-amber";
-                        return `
-                          <div class="info-stack-row">
-                            <span class="soft-icon-box ${iconTone}">${icons.alertTriangle(14)}</span>
-                            <div>
-                              <div class="row-primary" style="font-size:12.5px;">${escapeHtml(ev.student_name)} · ${escapeHtml(ev.event_type)} (+${ev.weight_applied})</div>
-                              <div class="row-sub">${escapeHtml(ev.details)}</div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Proctoring event feed</h3>
+                  <p class="card-sub">Latest anti-cheat telemetry</p>
+                </div>
+              </div>
+              <div style="max-height:320px;overflow-y:auto;">
+                ${
+                  data.events.length === 0
+                    ? `<p class="row-sub">No events logged yet.</p>`
+                    : data.events
+                        .map((ev) => {
+                          const iconTone = ev.severity === "RED" ? "soft-icon-red" : "soft-icon-amber";
+                          return `
+                            <div class="info-stack-row">
+                              <span class="soft-icon-box ${iconTone}">${icons.alertTriangle(14)}</span>
+                              <div>
+                                <div class="row-primary" style="font-size:12.5px;">${escapeHtml(ev.student_name)} · ${escapeHtml(ev.event_type)} (+${ev.weight_applied})</div>
+                                <div class="row-sub">${escapeHtml(ev.details)}</div>
+                              </div>
                             </div>
-                          </div>
-                        `;
-                      })
-                      .join("")
-              }
+                          `;
+                        })
+                        .join("")
+                }
+              </div>
             </div>
           </div>
         </div>
       `;
 
       document.getElementById("btn-refresh-live")?.addEventListener("click", load);
+      container.querySelectorAll("[data-tea-retake]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          await apiRequest(`/api/teacher/retakes/${btn.dataset.rid}/decision`, {
+            method: "POST",
+            body: JSON.stringify({ decision: btn.dataset.teaRetake }),
+          });
+          this.app.toast(btn.dataset.teaRetake === "APPROVE" ? "Retake approved" : "Retake declined", "success");
+          this.app.refreshNotificationBadge(false);
+          load();
+        });
+      });
       container.querySelectorAll("[data-live-action]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           await apiRequest(`/api/teacher/live/attempts/${btn.dataset.att}/action`, {
